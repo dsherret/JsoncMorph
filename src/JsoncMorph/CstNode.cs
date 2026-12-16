@@ -1,0 +1,434 @@
+using System.Text;
+using JsoncMorph.Internal;
+
+namespace JsoncMorph;
+
+/// <summary>
+/// Base class for every node in a JSONC Concrete Syntax Tree.
+/// </summary>
+public abstract class CstNode
+{
+    internal CstNode()
+    {
+    }
+
+    /// <summary>
+    /// Parent container of this node, or <c>null</c> if this is the root or has been removed from the tree.
+    /// </summary>
+    public CstContainerNode? Parent { get; internal set; }
+
+    /// <summary>
+    /// Zero-based index of this node within <see cref="Parent"/>, or <c>-1</c> if detached.
+    /// </summary>
+    public int ChildIndex { get; internal set; } = -1;
+
+    /// <summary>
+    /// Root node of the tree containing this node, or <c>null</c> if detached.
+    /// </summary>
+    public CstRootNode? RootNode
+    {
+        get
+        {
+            if (this is CstRootNode selfRoot)
+            {
+                return selfRoot;
+            }
+
+            foreach (var ancestor in Ancestors())
+            {
+                if (ancestor is CstRootNode root)
+                {
+                    return root;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Immediate sibling before this node, or <c>null</c>.
+    /// </summary>
+    public CstNode? PreviousSibling
+    {
+        get
+        {
+            var parent = Parent;
+            if (parent is null || ChildIndex <= 0)
+            {
+                return null;
+            }
+
+            return parent.ChildAtIndex(ChildIndex - 1);
+        }
+    }
+
+    /// <summary>
+    /// Immediate sibling after this node, or <c>null</c>.
+    /// </summary>
+    public CstNode? NextSibling
+    {
+        get
+        {
+            var parent = Parent;
+            if (parent is null || ChildIndex < 0)
+            {
+                return null;
+            }
+
+            return parent.ChildAtIndex(ChildIndex + 1);
+        }
+    }
+
+    /// <summary>
+    /// Children of this node. Leaf nodes return an empty list.
+    /// </summary>
+    public virtual IReadOnlyList<CstNode> Children => Array.Empty<CstNode>();
+
+    /// <summary>
+    /// Whether this node is trivia (whitespace, newline, or comment).
+    /// </summary>
+    public bool IsTrivia => this is CstWhitespace or CstNewline or CstComment;
+
+    /// <summary>
+    /// Whether this node is a <see cref="CstWhitespace"/> node.
+    /// </summary>
+    public bool IsWhitespace => this is CstWhitespace;
+
+    /// <summary>
+    /// Whether this node is a <see cref="CstNewline"/> node.
+    /// </summary>
+    public bool IsNewline => this is CstNewline;
+
+    /// <summary>
+    /// Whether this node is a <see cref="CstComment"/> node.
+    /// </summary>
+    public bool IsComment => this is CstComment;
+
+    /// <summary>
+    /// Whether this node is a <see cref="CstToken"/> node.
+    /// </summary>
+    public bool IsToken => this is CstToken;
+
+    /// <summary>
+    /// Whether this node is a comma token (<c>,</c>).
+    /// </summary>
+    public bool IsComma => this is CstToken { Value: ',' };
+
+    /// <summary>
+    /// Punctuation character if this node is a <see cref="CstToken"/>; otherwise <c>null</c>.
+    /// </summary>
+    public char? TokenChar => this is CstToken token ? token.Value : null;
+
+    /// <summary>
+    /// Zero-based index of this node among its parent <see cref="CstArray"/>'s elements, or <c>null</c> if the parent is not an array.
+    /// </summary>
+    public int? ElementIndex
+    {
+        get
+        {
+            if (Parent is not CstArray array)
+            {
+                return null;
+            }
+
+            var elements = array.Elements;
+            for (var i = 0; i < elements.Count; i++)
+            {
+                if (ReferenceEquals(elements[i], this))
+                {
+                    return i;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Returns the child at <paramref name="index"/>, or <c>null</c> if out of range or if this is a leaf node.
+    /// </summary>
+    public virtual CstNode? ChildAtIndex(int index) => null;
+
+    /// <summary>
+    /// Returns children excluding trivia (comments, whitespace, newlines) and punctuation tokens.
+    /// </summary>
+    public virtual IReadOnlyList<CstNode> ChildrenExcludeTriviaAndTokens() => Array.Empty<CstNode>();
+
+    /// <summary>
+    /// Enumerates ancestors from <see cref="Parent"/> up to <see cref="RootNode"/>.
+    /// Safe against removing nodes during iteration.
+    /// </summary>
+    public IEnumerable<CstContainerNode> Ancestors()
+    {
+        // pre-fetch next ancestor so removing the yielded node cannot break traversal
+        var next = Parent;
+        while (next is not null)
+        {
+            var current = next;
+            next = current.Parent;
+            yield return current;
+        }
+    }
+
+    /// <summary>
+    /// Enumerates preceding siblings from nearest to farthest.
+    /// Safe against removing nodes during iteration.
+    /// </summary>
+    public IEnumerable<CstNode> PreviousSiblings()
+    {
+        var next = PreviousSibling;
+        while (next is not null)
+        {
+            var current = next;
+            next = current.PreviousSibling;
+            yield return current;
+        }
+    }
+
+    /// <summary>
+    /// Enumerates following siblings from nearest to farthest.
+    /// Safe against removing nodes during iteration.
+    /// </summary>
+    public IEnumerable<CstNode> NextSiblings()
+    {
+        var next = NextSibling;
+        while (next is not null)
+        {
+            var current = next;
+            next = current.NextSibling;
+            yield return current;
+        }
+    }
+
+    /// <summary>
+    /// Comments that appear before this node on the same line.
+    /// </summary>
+    public IEnumerable<CstComment> LeadingCommentsSameLine()
+    {
+        foreach (var sibling in PreviousSiblings())
+        {
+            if (sibling is CstComment comment)
+            {
+                yield return comment;
+            }
+            else if (!sibling.IsWhitespace)
+            {
+                yield break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Comments that appear after this node on the same line, only if owned by this node and not by a following node on that line.
+    /// </summary>
+    public IEnumerable<CstComment> TrailingCommentsSameLine()
+    {
+        foreach (var sibling in NextSiblings())
+        {
+            if (sibling.IsNewline)
+            {
+                break;
+            }
+            if (!sibling.IsComment && !sibling.IsWhitespace)
+            {
+                yield break;
+            }
+        }
+
+        foreach (var sibling in NextSiblings())
+        {
+            if (sibling is CstComment comment)
+            {
+                yield return comment;
+            }
+            else if (!sibling.IsWhitespace)
+            {
+                yield break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns the leading indentation text on this node's line, if it can be determined.
+    /// </summary>
+    public string? IndentText() => CstMutationHelpers.GetIndentText(this);
+
+    /// <summary>
+    /// Whether a blank line separates this node (and any comments directly above it) from what preceded it.
+    /// </summary>
+    public bool HasBlankLineBefore() => CstMutationHelpers.HasBlankLineBefore(this);
+
+    /// <summary>
+    /// Returns the trailing comma token immediately following this node (skipping trivia), if present.
+    /// </summary>
+    public CstToken? TrailingComma() => CstMutationHelpers.FindTrailingComma(this);
+
+    /// <summary>
+    /// Infers whether this node or its descendants use trailing commas.
+    /// </summary>
+    public bool UsesTrailingCommas() => CstMutationHelpers.UsesTrailingCommas(this);
+
+    /// <summary>
+    /// Removes this node from the tree, cleaning up surrounding commas, whitespace, and newlines as appropriate.
+    /// </summary>
+    public abstract void Remove();
+
+    /// <summary>
+    /// Appends the exact text representation of this node to <paramref name="builder"/>.
+    /// </summary>
+    public abstract void WriteTo(StringBuilder builder);
+
+    /// <inheritdoc />
+    public override string ToString()
+    {
+        var sb = new StringBuilder();
+        WriteTo(sb);
+        return sb.ToString();
+    }
+
+    internal void RemoveRaw()
+    {
+        var parent = Parent;
+        if (parent is null || ChildIndex < 0)
+        {
+            return;
+        }
+
+        parent.RemoveChildSetNoParent(ChildIndex);
+    }
+}
+
+/// <summary>
+/// Base class for CST nodes that contain child nodes (<see cref="CstRootNode"/>, <see cref="CstObject"/>, <see cref="CstObjectProp"/>, <see cref="CstArray"/>).
+/// </summary>
+public abstract class CstContainerNode : CstNode
+{
+    internal readonly List<CstNode> _children = new();
+
+    internal CstContainerNode()
+    {
+    }
+
+    /// <summary>
+    /// Snapshot of all child nodes (including trivia and punctuation tokens).
+    /// </summary>
+    public override IReadOnlyList<CstNode> Children =>
+        _children.Count == 0 ? Array.Empty<CstNode>() : _children.ToArray();
+
+    /// <summary>
+    /// Number of direct children in this container.
+    /// </summary>
+    public int ChildCount => _children.Count;
+
+    /// <inheritdoc />
+    public override CstNode? ChildAtIndex(int index) =>
+        (uint)index < (uint)_children.Count ? _children[index] : null;
+
+    /// <inheritdoc />
+    public override IReadOnlyList<CstNode> ChildrenExcludeTriviaAndTokens()
+    {
+        List<CstNode>? result = null;
+        for (var i = 0; i < _children.Count; i++)
+        {
+            var child = _children[i];
+            if (!child.IsTrivia && !child.IsToken)
+            {
+                result ??= new List<CstNode>();
+                result.Add(child);
+            }
+        }
+        return result ?? (IReadOnlyList<CstNode>)Array.Empty<CstNode>();
+    }
+
+    /// <inheritdoc />
+    public override void WriteTo(StringBuilder builder)
+    {
+        for (var i = 0; i < _children.Count; i++)
+        {
+            _children[i].WriteTo(builder);
+        }
+    }
+
+    internal void RawAppendChild(CstNode child)
+    {
+        var index = _children.Count;
+        child.Parent = this;
+        child.ChildIndex = index;
+        _children.Add(child);
+    }
+
+    internal void RawAppendChildren(IReadOnlyList<CstNode> children)
+    {
+        for (var i = 0; i < children.Count; i++)
+        {
+            RawAppendChild(children[i]);
+        }
+    }
+
+    internal void RawInsertChild(ref int index, CstNode child)
+    {
+        _children.Insert(index, child);
+        UpdateChildParentsFrom(index);
+        index++;
+    }
+
+    internal void RawInsertChildren(ref int index, IReadOnlyList<CstNode> children)
+    {
+        if (children.Count == 0)
+        {
+            return;
+        }
+
+        _children.InsertRange(index, children);
+        UpdateChildParentsFrom(index);
+        index += children.Count;
+    }
+
+    internal void RawSetChildren(List<CstNode> children)
+    {
+        for (var i = 0; i < _children.Count; i++)
+        {
+            _children[i].Parent = null;
+            _children[i].ChildIndex = -1;
+        }
+
+        _children.Clear();
+        _children.AddRange(children);
+        UpdateChildParentsFrom(0);
+    }
+
+    internal void RemoveChildSetNoParent(int index)
+    {
+        if ((uint)index >= (uint)_children.Count)
+        {
+            return;
+        }
+
+        var child = _children[index];
+        _children.RemoveAt(index);
+        child.Parent = null;
+        child.ChildIndex = -1;
+        UpdateChildParentsFrom(index);
+    }
+
+    private void UpdateChildParentsFrom(int startIndex)
+    {
+        for (var i = startIndex; i < _children.Count; i++)
+        {
+            var child = _children[i];
+            child.Parent = this;
+            child.ChildIndex = i;
+        }
+    }
+}
+
+/// <summary>
+/// Base class for leaf and trivia CST nodes that have no children.
+/// </summary>
+public abstract class CstLeafNode : CstNode
+{
+    internal CstLeafNode()
+    {
+    }
+}

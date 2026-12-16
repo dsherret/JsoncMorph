@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/JsoncMorph/JsoncMorph.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/JsoncMorph.Tests/JsoncMorph.Tests.csproj" />
+  </Folder>
+</Solution>
