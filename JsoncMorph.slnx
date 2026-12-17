@@ -3,6 +3,6 @@
     <Project Path="src/JsoncMorph.csproj" />
   </Folder>
   <Folder Name="/tests/">
-    <Project Path="tests/JsoncMorph.Tests/JsoncMorph.Tests.csproj" />
+    <Project Path="tests/JsoncMorph.Tests.csproj" />
   </Folder>
 </Solution>
