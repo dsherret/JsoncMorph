@@ -83,6 +83,7 @@ const publishJob = job("publish", {
   timeoutMinutes: 30,
   needs: [buildJob],
   if: conditions.isTag(),
+  environment: "release",
   permissions: {
     contents: "read",
     "id-token": "write",
