@@ -1,4 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
+#if NET8_0_OR_GREATER
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+#endif
 using JsoncMorph.Internal;
 
 namespace JsoncMorph;
@@ -80,6 +84,42 @@ public sealed class CstRootNode : CstContainerNode
             return false;
         }
     }
+
+    /// <summary>
+    /// Parses JSONC text directly to a <see cref="JsoncValue"/>, or returns <c>null</c> if the document contains no value.
+    /// </summary>
+    /// <param name="text">JSONC text to parse.</param>
+    /// <param name="options">Optional parse options; defaults to <see cref="ParseOptions.Default"/> (standard JSONC).</param>
+    public static JsoncValue? ParseToValue(string text, ParseOptions? options = null) =>
+        Parse(text, options).ToValue();
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Parses JSONC text and deserializes the root value into an instance of <typeparamref name="T"/> using <see cref="JsonSerializer"/>.
+    /// </summary>
+    /// <param name="text">JSONC text to parse.</param>
+    /// <param name="parseOptions">Optional JSONC parse options; defaults to <see cref="ParseOptions.Default"/>.</param>
+    /// <param name="serializerOptions">Optional <see cref="JsonSerializerOptions"/> passed to <see cref="JsonSerializer"/>.</param>
+    [RequiresUnreferencedCode("JSON serialization and deserialization might require types that cannot be statically analyzed. Use the overload that takes a JsonTypeInfo.")]
+    [RequiresDynamicCode("JSON serialization and deserialization might require types that cannot be statically analyzed and might need runtime code generation. Use the overload that takes a JsonTypeInfo.")]
+    public static T? Deserialize<T>(
+        string text,
+        ParseOptions? parseOptions = null,
+        JsonSerializerOptions? serializerOptions = null) =>
+        Parse(text, parseOptions).Deserialize<T>(serializerOptions);
+
+    /// <summary>
+    /// Parses JSONC text and deserializes the root value into an instance of <typeparamref name="T"/> using source-generated <see cref="JsonTypeInfo{T}"/> metadata (NativeAOT-compatible).
+    /// </summary>
+    /// <param name="text">JSONC text to parse.</param>
+    /// <param name="jsonTypeInfo">Source-generated type metadata.</param>
+    /// <param name="parseOptions">Optional JSONC parse options; defaults to <see cref="ParseOptions.Default"/>.</param>
+    public static T? Deserialize<T>(
+        string text,
+        JsonTypeInfo<T> jsonTypeInfo,
+        ParseOptions? parseOptions = null) =>
+        Parse(text, parseOptions).Deserialize(jsonTypeInfo);
+#endif
 
     /// <summary>
     /// Root JSON value node in the document, or <c>null</c> if the document is empty or contains only trivia.

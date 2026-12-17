@@ -82,11 +82,48 @@ else
 
 ## Common Operations
 
-- **Root**: `Value`, `SetValue(...)`, `ObjectValue`, `ObjectValueOrCreate()`, `ObjectValueOrSet()`, `ArrayValue`, `ArrayValueOrCreate()`, `ArrayValueOrSet()`, `ClearChildren()`
+- **Root**: `Value`, `SetValue(...)`, `ObjectValue`, `ObjectValueOrCreate()`, `ObjectValueOrSet()`, `ArrayValue`, `ArrayValueOrCreate()`, `ArrayValueOrSet()`, `ClearChildren()`, `ParseToValue(...)`, `Deserialize<T>(...)`
 - **Objects**: `Properties`, `Get(name)`, `GetOrAppend(name, value)`, `Append(name, value)`, `Insert(index, name, value)`, `Set(name, value)`, `Remove(name)`, `ObjectValue(name)`, `ObjectValueOrSet(name)`, `ArrayValue(name)`, `ArrayValueOrSet(name)`, `EnsureMultiline()`, `SortProperties()`
 - **Properties**: `Name`, `DecodedName`, `Value`, `SetValue(value)`, `ObjectValueOrSet()`, `ArrayValueOrSet()`, `Remove()`
 - **Arrays**: `Elements`, `Append(value)`, `Insert(index, value)`, `RemoveAt(index)`, `EnsureMultiline()`, `SortElements()`
 - **Strings**: `DecodedValue`, `RawValue`, `SetValue(value)` (preserves single vs. double quote style and escapes properly)
+- **Values & JSON**: `ToValue()`, `ToStrictJson()`, and on `net8.0+`: `Deserialize<T>(...)`, `ToJsonNode(...)`, `ToJsonDocument(...)`
+
+## Deserializing to C# Objects
+
+On `net8.0+`, you can deserialize JSONC directly into C# classes or records using built-in `System.Text.Json` (including NativeAOT-compatible `JsonTypeInfo<T>` overloads), or parse to `JsonDocument` / `JsonNode`:
+
+```csharp
+using System.Text.Json;
+using JsoncMorph;
+
+record DatabaseConfig(string Host, int Port);
+
+var config = CstRootNode.Deserialize<DatabaseConfig>(
+    """
+    {
+      // database settings
+      "host": "localhost",
+      "port": 5432,
+    }
+    """,
+    serializerOptions: new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+// or deserialize any sub-node from an existing CST
+var root = CstRootNode.Parse(text);
+var db = root.ObjectValue?.Get("database")?.Deserialize<DatabaseConfig>(serializerOptions);
+```
+
+For untyped access across all targets (including `netstandard2.0` and NativeAOT), use `ParseToValue` / `ToValue()` or `ToStrictJson()`:
+
+```csharp
+var value = CstRootNode.ParseToValue(text)!;
+var host = value["host"].GetString();
+var port = value["port"].GetInt32();
+
+// normalize comments, trailing commas, and JSON5 extensions to strict RFC 8259 JSON
+string strictJson = root.ToStrictJson();
+```
 
 ## License
 

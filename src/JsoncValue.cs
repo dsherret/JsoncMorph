@@ -1,8 +1,10 @@
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 #if NET8_0_OR_GREATER
 using System.Runtime.CompilerServices;
 #endif
+using JsoncMorph.Internal;
 
 namespace JsoncMorph;
 
@@ -58,6 +60,142 @@ public sealed class JsoncValue
     /// The kind of JSON value represented by this instance.
     /// </summary>
     public JsoncValueKind Kind { get; }
+
+    /// <summary>
+    /// Whether this value represents JSON <c>null</c>.
+    /// </summary>
+    public bool IsNull => Kind == JsoncValueKind.Null;
+
+    /// <summary>
+    /// Gets the property named <paramref name="name"/> from this object value.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">This value is not an object.</exception>
+    /// <exception cref="KeyNotFoundException">The property does not exist.</exception>
+    public JsoncValue this[string name]
+    {
+        get
+        {
+            if (name is null)
+            {
+                throw new ArgumentNullException(nameof(name));
+            }
+
+            if (TryGetProperty(name, out var value))
+            {
+                return value;
+            }
+
+            throw new KeyNotFoundException($"Property '{name}' was not found.");
+        }
+    }
+
+    /// <summary>
+    /// Gets the element at <paramref name="index"/> from this array value.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">This value is not an array.</exception>
+    public JsoncValue this[int index]
+    {
+        get
+        {
+            if (Kind != JsoncValueKind.Array)
+            {
+                throw new InvalidOperationException($"Cannot index into a {Kind} value as an array.");
+            }
+
+            return ArrayItems[index];
+        }
+    }
+
+    /// <summary>
+    /// Returns the string value if <see cref="Kind"/> is <see cref="JsoncValueKind.String"/>.
+    /// </summary>
+    public string GetString() =>
+        Kind == JsoncValueKind.String
+            ? TextValue
+            : throw new InvalidOperationException($"Expected a String value, but found {Kind}.");
+
+    /// <summary>
+    /// Returns the boolean value if <see cref="Kind"/> is <see cref="JsoncValueKind.Boolean"/>.
+    /// </summary>
+    public bool GetBoolean() =>
+        Kind == JsoncValueKind.Boolean
+            ? _boolValue
+            : throw new InvalidOperationException($"Expected a Boolean value, but found {Kind}.");
+
+    /// <summary>
+    /// Returns the raw numeric text if <see cref="Kind"/> is <see cref="JsoncValueKind.Number"/>.
+    /// </summary>
+    public string GetRawNumber() =>
+        Kind == JsoncValueKind.Number
+            ? TextValue
+            : throw new InvalidOperationException($"Expected a Number value, but found {Kind}.");
+
+    /// <summary>
+    /// Parses the numeric value as a 32-bit signed integer (supporting decimal, unary plus, and hexadecimal literals).
+    /// </summary>
+    public int GetInt32() => NumberCodec.ParseInt32(GetRawNumber());
+
+    /// <summary>
+    /// Parses the numeric value as a 64-bit signed integer (supporting decimal, unary plus, and hexadecimal literals).
+    /// </summary>
+    public long GetInt64() => NumberCodec.ParseInt64(GetRawNumber());
+
+    /// <summary>
+    /// Parses the numeric value as a double-precision floating-point number.
+    /// </summary>
+    public double GetDouble() => NumberCodec.ParseDouble(GetRawNumber());
+
+    /// <summary>
+    /// Parses the numeric value as a <see cref="decimal"/>.
+    /// </summary>
+    public decimal GetDecimal() => NumberCodec.ParseDecimal(GetRawNumber());
+
+    /// <summary>
+    /// Returns a <see cref="JsoncObject"/> view of this value if <see cref="Kind"/> is <see cref="JsoncValueKind.Object"/>.
+    /// </summary>
+    public JsoncObject AsObject() =>
+        Kind == JsoncValueKind.Object
+            ? new JsoncObject(ObjectProperties)
+            : throw new InvalidOperationException($"Expected an Object value, but found {Kind}.");
+
+    /// <summary>
+    /// Returns a <see cref="JsoncArray"/> view of this value if <see cref="Kind"/> is <see cref="JsoncValueKind.Array"/>.
+    /// </summary>
+    public JsoncArray AsArray() =>
+        Kind == JsoncValueKind.Array
+            ? new JsoncArray(ArrayItems)
+            : throw new InvalidOperationException($"Expected an Array value, but found {Kind}.");
+
+    /// <summary>
+    /// Attempts to look up a property by <paramref name="name"/> on this object value.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">This value is not an object.</exception>
+    public bool TryGetProperty(string name, [NotNullWhen(true)] out JsoncValue? value)
+    {
+        if (name is null)
+        {
+            throw new ArgumentNullException(nameof(name));
+        }
+
+        if (Kind != JsoncValueKind.Object)
+        {
+            throw new InvalidOperationException($"Cannot read property '{name}' from a {Kind} value.");
+        }
+
+        var props = ObjectProperties;
+        // last duplicate property wins, matching JSON/JavaScript semantics
+        for (var i = props.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(props[i].Key, name, StringComparison.Ordinal))
+            {
+                value = props[i].Value;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
+    }
 
     internal bool BoolValue => _boolValue;
 
@@ -360,6 +498,34 @@ public sealed class JsoncObject : IEnumerable<KeyValuePair<string, JsoncValue>>
 
             _properties.Add(new KeyValuePair<string, JsoncValue>(name, nonNullValue));
         }
+    }
+
+    /// <summary>
+    /// Determines whether this object contains a property with the specified <paramref name="name"/>.
+    /// </summary>
+    public bool ContainsKey(string name) => TryGetValue(name, out _);
+
+    /// <summary>
+    /// Attempts to get the value of the property named <paramref name="name"/>.
+    /// </summary>
+    public bool TryGetValue(string name, [NotNullWhen(true)] out JsoncValue? value)
+    {
+        if (name is null)
+        {
+            throw new ArgumentNullException(nameof(name));
+        }
+
+        for (var i = _properties.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(_properties[i].Key, name, StringComparison.Ordinal))
+            {
+                value = _properties[i].Value;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
     }
 
     /// <summary>
