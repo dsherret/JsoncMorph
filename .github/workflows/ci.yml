@@ -28,4 +28,4 @@ jobs:
         run: dotnet test --configuration Release --no-build --verbosity normal
 
       - name: Pack
-        run: dotnet pack src/JsoncMorph/JsoncMorph.csproj --configuration Release --no-build --output ./artifacts
+        run: dotnet pack src/JsoncMorph.csproj --configuration Release --no-build --output ./artifacts
