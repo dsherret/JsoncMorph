@@ -41,20 +41,9 @@ const lintCi = step.dependsOn(checkout, setupDeno)({
   run: "deno run -A jsr:@david/gagen@^0.9.0 --lint",
 });
 
-const verifyTagVersion = step.dependsOn(checkout, setupDotnet)({
-  name: "Verify tag matches version",
-  run: [
-    'version=$(dotnet msbuild src/JsoncMorph.csproj -getProperty:Version)',
-    'if [ "$version" != "$GITHUB_REF_NAME" ]; then',
-    '  echo "Tag $GITHUB_REF_NAME does not match the project version $version."',
-    "  exit 1",
-    "fi",
-  ].join("\n"),
-});
-
-const packForPublish = step.dependsOn(verifyTagVersion)({
+const packForPublish = step.dependsOn(checkout, setupDotnet)({
   name: "Pack",
-  run: "dotnet pack src/JsoncMorph.csproj --configuration Release --output ./artifacts",
+  run: 'dotnet pack src/JsoncMorph.csproj --configuration Release -p:Version="$GITHUB_REF_NAME" --output ./artifacts',
 });
 
 const nugetLogin = step.dependsOn(packForPublish)({
