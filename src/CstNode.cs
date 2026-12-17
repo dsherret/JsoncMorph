@@ -1,3 +1,9 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
+#endif
 using System.Text;
 using JsoncMorph.Internal;
 
@@ -268,6 +274,69 @@ public abstract class CstNode
     /// Infers whether this node or its descendants use trailing commas.
     /// </summary>
     public bool UsesTrailingCommas() => CstMutationHelpers.UsesTrailingCommas(this);
+
+    /// <summary>
+    /// Converts this CST node to a <see cref="JsoncValue"/>, stripping trivia and decoding escapes.
+    /// Returns <c>null</c> for trivia, punctuation tokens, or an empty root/property without a value.
+    /// </summary>
+    public JsoncValue? ToValue() => CstSerializationHelpers.ToValue(this);
+
+    /// <summary>
+    /// Serializes this CST node as strict RFC 8259 JSON with comments, trailing commas, and JSON5 extensions normalized away.
+    /// Returns an empty string if this node has no JSON value (e.g. trivia or an empty root).
+    /// </summary>
+    public string ToStrictJson() => CstSerializationHelpers.ToStrictJson(this);
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Parses this CST node's JSON value into a <see cref="JsonDocument"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">This node does not represent a JSON value.</exception>
+    public JsonDocument ToJsonDocument(JsonDocumentOptions options = default)
+    {
+        var json = ToStrictJson();
+        if (json.Length == 0)
+        {
+            throw new InvalidOperationException("This CST node does not contain a JSON value.");
+        }
+
+        return JsonDocument.Parse(json, options);
+    }
+
+    /// <summary>
+    /// Parses this CST node's JSON value into a mutable <see cref="JsonNode"/>, or returns <c>null</c> if the value is <c>null</c> or absent.
+    /// </summary>
+    public JsonNode? ToJsonNode(JsonNodeOptions? options = null)
+    {
+        var json = ToStrictJson();
+        return json.Length == 0 ? null : JsonNode.Parse(json, options);
+    }
+
+    /// <summary>
+    /// Deserializes this CST node's value into an instance of <typeparamref name="T"/> using <see cref="JsonSerializer"/>.
+    /// </summary>
+    [RequiresUnreferencedCode("JSON serialization and deserialization might require types that cannot be statically analyzed. Use the overload that takes a JsonTypeInfo.")]
+    [RequiresDynamicCode("JSON serialization and deserialization might require types that cannot be statically analyzed and might need runtime code generation. Use the overload that takes a JsonTypeInfo.")]
+    public T? Deserialize<T>(JsonSerializerOptions? options = null)
+    {
+        var json = ToStrictJson();
+        return json.Length == 0 ? default : JsonSerializer.Deserialize<T>(json, options);
+    }
+
+    /// <summary>
+    /// Deserializes this CST node's value into an instance of <typeparamref name="T"/> using source-generated <see cref="JsonTypeInfo{T}"/> metadata (NativeAOT-compatible).
+    /// </summary>
+    public T? Deserialize<T>(JsonTypeInfo<T> jsonTypeInfo)
+    {
+        if (jsonTypeInfo is null)
+        {
+            throw new ArgumentNullException(nameof(jsonTypeInfo));
+        }
+
+        var json = ToStrictJson();
+        return json.Length == 0 ? default : JsonSerializer.Deserialize(json, jsonTypeInfo);
+    }
+#endif
 
     /// <summary>
     /// Removes this node from the tree, cleaning up surrounding commas, whitespace, and newlines as appropriate.
