@@ -15,35 +15,39 @@ A zero-dependency C#/.NET library for parsing and mutating JSONC (JSON with comm
 dotnet add package JsoncMorph
 ```
 
-## Quick Start
+## Example
 
 ```csharp
 using JsoncMorph;
 
-var jsonText = """
+var root = CstRootNode.Parse("""
 {
-  // comment
-  "data": 123
-}
-""";
+  // 1
+  "data" /* 2 */: 123 // 3
+} // 4
+""");
 
-var root = CstRootNode.Parse(jsonText);
+// get the root object
 var rootObj = root.ObjectValueOrSet();
 
+// set its "data" property to have a new value
 rootObj.Set("data", new JsoncObject
 {
     ["nested"] = true,
 });
+
+// append a new key
 rootObj.Append("new_key", new JsoncArray { 456, 789, false });
 
+// inspect the output
 Console.WriteLine(root.ToString());
 // {
-//   // comment
-//   "data": {
+//   // 1
+//   "data" /* 2 */: {
 //     "nested": true
-//   },
+//   }, // 3
 //   "new_key": [456, 789, false]
-// }
+// } // 4
 ```
 
 ## Parse Options
