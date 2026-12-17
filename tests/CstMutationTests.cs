@@ -7,18 +7,18 @@ public sealed class CstMutationTests
     [Fact]
     public void ReadmeExampleWorksEndToEnd()
     {
-        var jsonText = "{\n  // comment\n  \"data\": 123\n}";
+        var jsonText = "{\n  // 1\n  \"data\" /* 2 */: 123 // 3\n} // 4";
         var root = CstRootNode.Parse(jsonText);
         var rootObj = root.ObjectValueOrSet();
 
-        rootObj.Get("data")!.SetValue(new JsoncObject
+        rootObj.Set("data", new JsoncObject
         {
             ["nested"] = true,
         });
         rootObj.Append("new_key", new JsoncArray { 456, 789, false });
 
         Assert.Equal(
-            "{\n  // comment\n  \"data\": {\n    \"nested\": true\n  },\n  \"new_key\": [456, 789, false]\n}",
+            "{\n  // 1\n  \"data\" /* 2 */: {\n    \"nested\": true\n  }, // 3\n  \"new_key\": [456, 789, false]\n} // 4",
             root.ToString());
     }
 
