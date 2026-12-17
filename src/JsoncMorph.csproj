@@ -10,7 +10,7 @@
     <IsAotCompatible Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
 
     <PackageId>JsoncMorph</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.0.0-dev</Version>
     <Authors>David Sherret</Authors>
     <Description>A zero-dependency JSONC (JSON with comments and trailing commas) parser and comment- and formatting-preserving Concrete Syntax Tree (CST) manipulation library.</Description>
     <PackageTags>json;jsonc;json5;cst;parser;comments;formatting</PackageTags>

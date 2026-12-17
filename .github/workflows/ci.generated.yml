@@ -56,15 +56,8 @@ jobs:
           dotnet-version: |-
             8.0.x
             10.0.x
-      - name: Verify tag matches version
-        run: |-
-          version=$(dotnet msbuild src/JsoncMorph.csproj -getProperty:Version)
-          if [ "$version" != "$GITHUB_REF_NAME" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match the project version $version."
-            exit 1
-          fi
       - name: Pack
-        run: dotnet pack src/JsoncMorph.csproj --configuration Release --output ./artifacts
+        run: 'dotnet pack src/JsoncMorph.csproj --configuration Release -p:Version="$GITHUB_REF_NAME" --output ./artifacts'
       - name: NuGet login
         id: login
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
