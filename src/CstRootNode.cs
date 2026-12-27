@@ -192,34 +192,58 @@ public sealed class CstRootNode : CstContainerNode
     private CstNode SetValueCore(JsoncValue value)
     {
         CaptureStyleSnapshot();
-        var styleInfo = new StyleInfo(NewlineKind(), CstMutationHelpers.UsesTrailingCommas(this));
-        var indents = CstMutationHelpers.ComputeIndents(this);
 
-        int insertIndex;
         if (Value is { } existing)
         {
-            insertIndex = existing.ChildIndex;
-            existing.RemoveRaw();
+            CstNode replacement;
+            if (CstMutationHelpers.TryBuildSimpleValue(value, out var simple))
+            {
+                replacement = simple;
+            }
+            else
+            {
+                var styleInfo = new StyleInfo(NewlineKind(), CstMutationHelpers.UsesTrailingCommas(this));
+                var indents = CstMutationHelpers.ComputeIndents(this);
+                replacement = CstMutationHelpers.BuildValueNode(value, styleInfo, indents);
+            }
+
+            RawReplaceChild(existing.ChildIndex, replacement);
+            return replacement;
+        }
+
+        var newlineKind = NewlineKind();
+        var count = _children.Count;
+        var insertIndex = count > 0 && _children[count - 1].IsNewline ? count - 1 : count;
+        var needsLeadingNewline = insertIndex > 0 && _children[insertIndex - 1].IsComment;
+        var needsTrailingNewline = ChildAtIndex(insertIndex) is null;
+
+        CstNode built;
+        if (CstMutationHelpers.TryBuildSimpleValue(value, out var simpleRoot))
+        {
+            built = simpleRoot;
         }
         else
         {
-            var count = _children.Count;
-            insertIndex = count > 0 && _children[count - 1].IsNewline ? count - 1 : count;
-            if (insertIndex > 0 && _children[insertIndex - 1].IsComment)
-            {
-                // separate the inserted root value from a trailing comment on the preceding line
-                RawInsertChild(ref insertIndex, new CstNewline(styleInfo.NewlineKind));
-            }
-            if (ChildAtIndex(insertIndex) is null)
-            {
-                // add a trailing newline when inserting into an empty/newline-less document
-                RawInsertChild(ref insertIndex, new CstNewline(styleInfo.NewlineKind));
-                insertIndex--;
-            }
+            var styleInfo = new StyleInfo(newlineKind, CstMutationHelpers.UsesTrailingCommas(this));
+            var indents = CstMutationHelpers.ComputeIndents(this);
+            built = CstMutationHelpers.BuildValueNode(value, styleInfo, indents);
         }
 
-        CstMutationHelpers.RawInsertValue(this, ref insertIndex, value, styleInfo, indents);
-        return ChildAtIndex(insertIndex - 1)!;
+        var batch = new NodeBatch();
+        if (needsLeadingNewline)
+        {
+            // separate the inserted root value from a trailing comment on the preceding line
+            batch.Add(new CstNewline(newlineKind));
+        }
+        batch.Add(built);
+        if (needsTrailingNewline)
+        {
+            // add a trailing newline when inserting into an empty/newline-less document
+            batch.Add(new CstNewline(newlineKind));
+        }
+
+        RawInsertBatch(ref insertIndex, ref batch);
+        return built;
     }
 
     /// <summary>
@@ -328,8 +352,81 @@ public sealed class CstRootNode : CstContainerNode
 
     private CstNewlineKind? DetectLiveNewlineKind()
     {
+        CstContainerNode? firstChildContainer = null;
+        var multipleChildContainers = false;
+        for (var i = 0; i < _children.Count; i++)
+        {
+            var child = _children[i];
+            if (child is CstNewline newline)
+            {
+                return newline.Kind;
+            }
+
+            if (child is CstContainerNode childContainer)
+            {
+                if (firstChildContainer is null)
+                {
+                    firstChildContainer = childContainer;
+                }
+                else
+                {
+                    multipleChildContainers = true;
+                }
+            }
+        }
+
+        if (firstChildContainer is null)
+        {
+            return null;
+        }
+
+        if (!multipleChildContainers)
+        {
+            // fast depth-1 scan covers standard root objects/arrays without allocating a BFS queue
+            var hasDepth2 = false;
+            var grandChildren = firstChildContainer._children;
+            for (var i = 0; i < grandChildren.Count; i++)
+            {
+                var child = grandChildren[i];
+                if (child is CstNewline newline)
+                {
+                    return newline.Kind;
+                }
+                if (child is CstContainerNode)
+                {
+                    hasDepth2 = true;
+                }
+            }
+
+            if (!hasDepth2)
+            {
+                return null;
+            }
+        }
+
         var queue = new Queue<CstContainerNode>();
-        queue.Enqueue(this);
+        if (multipleChildContainers)
+        {
+            for (var i = 0; i < _children.Count; i++)
+            {
+                if (_children[i] is CstContainerNode c)
+                {
+                    queue.Enqueue(c);
+                }
+            }
+        }
+        else
+        {
+            var grandChildren = firstChildContainer._children;
+            for (var i = 0; i < grandChildren.Count; i++)
+            {
+                if (grandChildren[i] is CstContainerNode c)
+                {
+                    queue.Enqueue(c);
+                }
+            }
+        }
+
         while (queue.Count > 0)
         {
             var container = queue.Dequeue();
@@ -382,7 +479,7 @@ public sealed class CstRootNode : CstContainerNode
     /// <inheritdoc />
     public override void Remove() => ClearChildren();
 
-    private CstObject SetAndGetEmptyObject() => (CstObject)SetValueCore(new JsoncObject());
+    private CstObject SetAndGetEmptyObject() => (CstObject)SetValueCore(JsoncValue.EmptyObject);
 
-    private CstArray SetAndGetEmptyArray() => (CstArray)SetValueCore(new JsoncArray());
+    private CstArray SetAndGetEmptyArray() => (CstArray)SetValueCore(JsoncValue.EmptyArray);
 }

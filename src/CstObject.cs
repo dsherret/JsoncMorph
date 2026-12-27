@@ -138,7 +138,7 @@ public sealed class CstObject : CstContainerNode
             return prop.ObjectValue;
         }
 
-        return Append(name, new JsoncObject()).ObjectValue;
+        return Append(name, JsoncValue.EmptyObject).ObjectValue;
     }
 
     /// <summary>
@@ -151,7 +151,7 @@ public sealed class CstObject : CstContainerNode
             return prop.ObjectValueOrSet();
         }
 
-        return Append(name, new JsoncObject()).ObjectValue!;
+        return Append(name, JsoncValue.EmptyObject).ObjectValue!;
     }
 
     /// <summary>
@@ -169,7 +169,7 @@ public sealed class CstObject : CstContainerNode
             return prop.ArrayValue;
         }
 
-        return Append(name, new JsoncArray()).ArrayValue;
+        return Append(name, JsoncValue.EmptyArray).ArrayValue;
     }
 
     /// <summary>
@@ -182,7 +182,7 @@ public sealed class CstObject : CstContainerNode
             return prop.ArrayValueOrSet();
         }
 
-        return Append(name, new JsoncArray()).ArrayValue!;
+        return Append(name, JsoncValue.EmptyArray).ArrayValue!;
     }
 
     /// <summary>
@@ -215,6 +215,6 @@ public sealed class CstObject : CstContainerNode
         // infer trailing comma convention before EnsureMultiline converts a single-line object
         var usesTrailingCommas = CstMutationHelpers.UsesTrailingCommas(this);
         EnsureMultiline();
-        return (CstObjectProp)CstMutationHelpers.InsertOrAppendProperty(this, Properties, index, propName, value, usesTrailingCommas);
+        return (CstObjectProp)CstMutationHelpers.InsertOrAppendProperty(this, index, propName, value, usesTrailingCommas);
     }
 }

@@ -73,6 +73,9 @@ public sealed class CstStringLit : CstLeafNode
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder) => _raw.AppendTo(builder);
 
+    /// <inheritdoc />
+    public override string ToString() => _raw.GetString();
+
     internal TextSlice RawSlice => _raw;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -169,6 +172,11 @@ public sealed class CstWordLit : CstLeafNode
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder) => _raw.AppendTo(builder);
 
+    /// <inheritdoc />
+    public override string ToString() => _raw.GetString();
+
+    internal TextSlice RawSlice => _raw;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool MatchesName(string name) => _raw.EqualsOrdinal(name);
 }
@@ -215,6 +223,9 @@ public sealed class CstNumberLit : CstLeafNode
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder) => _raw.AppendTo(builder);
 
+    /// <inheritdoc />
+    public override string ToString() => _raw.GetString();
+
     internal TextSlice RawSlice => _raw;
 }
 
@@ -251,6 +262,9 @@ public sealed class CstBooleanLit : CstLeafNode
 
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder) => builder.Append(_value ? "true" : "false");
+
+    /// <inheritdoc />
+    public override string ToString() => _value ? "true" : "false";
 }
 
 /// <summary>
@@ -273,6 +287,9 @@ public sealed class CstNullKeyword : CstLeafNode
 
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder) => builder.Append("null");
+
+    /// <inheritdoc />
+    public override string ToString() => "null";
 }
 
 /// <summary>
@@ -321,23 +338,28 @@ public sealed class CstComment : CstLeafNode
         if (IsLineComment)
         {
             var parent = Parent;
-            var nextSibling = NextSibling;
-            List<CstWhitespace>? leadingWhitespace = null;
-            CstNewline? precedingNewline = null;
+            if (parent is null || ChildIndex < 0)
+            {
+                return;
+            }
+
+            var children = parent._children;
+            var selfIdx = ChildIndex;
+            var removeStart = selfIdx;
             var reachedStartOfParent = true;
 
-            foreach (var node in PreviousSiblings())
+            for (var i = selfIdx - 1; i >= 0; i--)
             {
-                if (node is CstWhitespace ws)
+                var node = children[i];
+                if (node is CstWhitespace)
                 {
-                    leadingWhitespace ??= new List<CstWhitespace>();
-                    leadingWhitespace.Add(ws);
+                    removeStart = i;
                 }
                 else
                 {
-                    if (node is CstNewline newline)
+                    if (node is CstNewline)
                     {
-                        precedingNewline = newline;
+                        removeStart = i;
                     }
                     reachedStartOfParent = false;
                     break;
@@ -345,38 +367,26 @@ public sealed class CstComment : CstLeafNode
             }
 
             var isFirstLineAtRoot = reachedStartOfParent && parent is CstRootNode;
-
-            if (leadingWhitespace is not null)
+            if (isFirstLineAtRoot &&
+                removeStart == 0 &&
+                children[0] is CstWhitespace firstWs &&
+                firstWs.Length > 0 &&
+                firstWs.FirstChar == '\uFEFF')
             {
-                for (var i = 0; i < leadingWhitespace.Count; i++)
+                if (firstWs.Length > 1)
                 {
-                    var ws = leadingWhitespace[i];
-                    if (isFirstLineAtRoot && ws.ChildIndex == 0 && ws.Length > 0 && ws.FirstChar == '\uFEFF')
-                    {
-                        if (ws.Length > 1)
-                        {
-                            ws.SetValue("\uFEFF");
-                        }
-                    }
-                    else
-                    {
-                        ws.RemoveRaw();
-                    }
+                    firstWs.SetValue("\uFEFF");
                 }
+                removeStart = 1;
             }
 
-            if (precedingNewline is not null)
+            var removeEnd = selfIdx + 1;
+            if (isFirstLineAtRoot && removeEnd < children.Count && children[removeEnd] is CstNewline)
             {
-                precedingNewline.RemoveRaw();
+                removeEnd++;
             }
 
-            RemoveRaw();
-
-            if (isFirstLineAtRoot && nextSibling is CstNewline)
-            {
-                nextSibling.RemoveRaw();
-            }
-
+            parent.RemoveChildRange(removeStart, removeEnd - removeStart);
             return;
         }
 
@@ -386,7 +396,12 @@ public sealed class CstComment : CstLeafNode
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder) => _raw.AppendTo(builder);
 
+    /// <inheritdoc />
+    public override string ToString() => _raw.GetString();
+
     internal bool IsMultiline => _raw.ContainsNewlineChar();
+
+    internal TextSlice RawSlice => _raw;
 }
 
 /// <summary>
@@ -425,9 +440,14 @@ public sealed class CstWhitespace : CstLeafNode
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder) => _value.AppendTo(builder);
 
+    /// <inheritdoc />
+    public override string ToString() => _value.GetString();
+
     internal int Length => _value.Length;
 
     internal char FirstChar => _value[0];
+
+    internal TextSlice ValueSlice => _value;
 }
 
 /// <summary>
@@ -471,13 +491,16 @@ public sealed class CstNewline : CstLeafNode
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder)
     {
-        builder.Append(_kind switch
-        {
-            CstNewlineKind.CarriageReturnLineFeed => "\r\n",
-            CstNewlineKind.CarriageReturn => "\r",
-            _ => "\n",
-        });
+        builder.Append(ToString());
     }
+
+    /// <inheritdoc />
+    public override string ToString() => _kind switch
+    {
+        CstNewlineKind.CarriageReturnLineFeed => "\r\n",
+        CstNewlineKind.CarriageReturn => "\r",
+        _ => "\n",
+    };
 }
 
 /// <summary>
@@ -507,4 +530,16 @@ public sealed class CstToken : CstLeafNode
 
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder) => builder.Append(_value);
+
+    /// <inheritdoc />
+    public override string ToString() => _value switch
+    {
+        '{' => "{",
+        '}' => "}",
+        '[' => "[",
+        ']' => "]",
+        ',' => ",",
+        ':' => ":",
+        _ => _value.ToString(),
+    };
 }
