@@ -135,7 +135,17 @@ public sealed class CstMutationTests
         RunTest(
             "value2",
             "{\n    \"value\": 5,\n    // comment\n    \"value2\": \"hello\"\n    ,value3: true\n}",
-            "{\n    \"value\": 5,\n    // comment\nvalue3: true\n}");
+            "{\n    \"value\": 5,\n    // comment\n    value3: true\n}");
+
+        RunTest(
+            "value2",
+            "{\n    \"value\": 5,\n    // comment\n    \"value2\": \"hello\"\n    , value3: true\n}",
+            "{\n    \"value\": 5,\n    // comment\n    value3: true\n}");
+
+        RunTest(
+            "value2",
+            "{\n    \"value\": 5,\n    \"value2\": \"hello\"\n    ,\n    value3: true\n}",
+            "{\n    \"value\": 5,\n    value3: true\n}");
 
         RunTest("value", "{ \"value\": 5 }", "{}");
         RunTest("value", "{ \"value\": 5, \"value2\": 6 }", "{ \"value2\": 6 }");
@@ -509,5 +519,378 @@ public sealed class CstMutationTests
         Assert.IsType<CstBooleanLit>(arr.Elements[2]).ReplaceWith(JsoncValue.Null);
         Assert.IsType<CstNullKeyword>(arr.Elements[3]).ReplaceWith(false);
         Assert.Equal("[\"one\", 2, null, false]", cst.ToString());
+    }
+
+    [Fact]
+    public void ContainerOperationsGuardAgainstRemovedDelimiters()
+    {
+        var objCst = CstRootNode.Parse("{ \"a\": 1 }");
+        var obj = objCst.ObjectValue!;
+        obj.Children[0].Remove(); // remove '{'
+        obj.EnsureMultiline();
+        obj.SortProperties().ByKey(p => p.DecodedName, StringComparer.Ordinal);
+        obj.Append("b", 2);
+        Assert.Equal(2, obj.Properties.Count);
+
+        var emptyObj = CstRootNode.Parse("{}").ObjectValue!;
+        emptyObj.Children[0].Remove();
+        emptyObj.Children[0].Remove();
+        emptyObj.EnsureMultiline();
+        emptyObj.Append("x", 1);
+        Assert.Single(emptyObj.Properties);
+
+        var arrCst = CstRootNode.Parse("[1, 2]");
+        var arr = arrCst.ArrayValue!;
+        arr.Children[^1].Remove(); // remove ']'
+        arr.EnsureMultiline();
+        arr.SortElements().ByKey(e => e.ToString(), StringComparer.Ordinal);
+        arr.Insert(0, 0);
+        Assert.Equal(3, arr.Elements.Count);
+        arr.Elements[0].Remove();
+        Assert.Equal(2, arr.Elements.Count);
+    }
+
+    [Fact]
+    public void ObjectPropNameAndValueOrSetHandleMissingNameOrColon()
+    {
+        var cst1 = CstRootNode.Parse("{ \"a\": \"val\" }");
+        var prop1 = cst1.ObjectValue!.Get("a")!;
+        prop1.Name!.Remove();
+        Assert.Null(prop1.Name);
+        Assert.Null(prop1.DecodedName);
+        Assert.Equal("\"val\"", prop1.Value!.ToString());
+        var obj1 = prop1.ObjectValueOrSet();
+        Assert.Equal("{}", obj1.ToString());
+        Assert.Equal("{ : {} }", cst1.ToString());
+
+        var cst2 = CstRootNode.Parse("{ \"a\": 1 }");
+        var prop2 = cst2.ObjectValue!.Get("a")!;
+        prop2.Children.First(c => c.TokenChar == ':').Remove();
+        Assert.Null(prop2.Value);
+        var arr2 = prop2.ArrayValueOrSet();
+        Assert.Equal("[]", arr2.ToString());
+        Assert.Equal("{ \"a\": [] }", cst2.ToString());
+
+        var cst3 = CstRootNode.Parse("{ \"a\": 1 }");
+        var prop3 = cst3.ObjectValue!.Get("a")!;
+        prop3.Value!.Remove();
+        prop3.Children.First(c => c.TokenChar == ':').Remove();
+        var obj3 = prop3.ObjectValueOrSet();
+        Assert.Equal("{}", obj3.ToString());
+        Assert.Equal("{ \"a\": {} }", cst3.ToString());
+    }
+
+    [Fact]
+    public void PreservesRootStyleAcrossRootReplacement()
+    {
+        var arrCst = CstRootNode.Parse("[\r\n    1,\r\n]");
+        var obj = arrCst.ObjectValueOrSet();
+        obj.Append("a", 1);
+        Assert.Equal("{\r\n    \"a\": 1,\r\n}", arrCst.ToString());
+
+        var objCst = CstRootNode.Parse("{\r\n\t\"a\": 1,\r\n}");
+        var arr = objCst.ArrayValueOrSet();
+        arr.Append(new JsoncObject { ["x"] = true });
+        Assert.Equal("[\r\n\t{\r\n\t\t\"x\": true,\r\n\t},\r\n]", objCst.ToString());
+
+        // ReplaceWith on root value and emptying root container both preserve style
+        var replaceRootCst = CstRootNode.Parse("[\r\n    1,\r\n]");
+        var replacedObj = Assert.IsType<CstObject>(replaceRootCst.ArrayValue!.ReplaceWith(new JsoncObject()));
+        replacedObj.Append("k", 2);
+        Assert.Equal("{\r\n    \"k\": 2,\r\n}", replaceRootCst.ToString());
+
+        var emptiedRootCst = CstRootNode.Parse("{\r\n    \"a\": 1,\r\n}");
+        emptiedRootCst.ObjectValue!.Remove("a");
+        Assert.Equal("{}", emptiedRootCst.ToString());
+        emptiedRootCst.ObjectValue!.Append("b", 2);
+        Assert.Equal("{\r\n    \"b\": 2,\r\n}", emptiedRootCst.ToString());
+    }
+
+    [Fact]
+    public void ReplaceWithPreservesIndentAndTargetTrailingCommas()
+    {
+        var arrCst = CstRootNode.Parse("{\n  \"arr\": [\n    1,\n    2\n  ]\n}");
+        Assert.IsType<CstNumberLit>(arrCst.ObjectValue!.ArrayValue("arr")!.Elements[0]).ReplaceWith(new JsoncObject { ["x"] = 1 });
+        Assert.Equal(
+            "{\n  \"arr\": [\n    {\n      \"x\": 1\n    },\n    2\n  ]\n}",
+            arrCst.ToString());
+
+        var propCst = CstRootNode.Parse("{\n  \"a\": 1\n}");
+        propCst.ObjectValue!.Get("a")!.ReplaceWith("b", new JsoncObject { ["x"] = 1 });
+        Assert.Equal(
+            "{\n  \"b\": {\n    \"x\": 1\n  }\n}",
+            propCst.ToString());
+
+        // target's own trailing comma style is preserved even when parent does not use trailing commas
+        var targetTrailing = CstRootNode.Parse("{\n  \"a\": {\n    \"x\": 1,\n  }\n}");
+        targetTrailing.ObjectValue!.ObjectValue("a")!.ReplaceWith(new JsoncObject { ["y"] = 2 });
+        Assert.Equal(
+            "{\n  \"a\": {\n    \"y\": 2,\n  }\n}",
+            targetTrailing.ToString());
+    }
+
+    [Fact]
+    public void InsertAndAppendEdgeCasesForTrailingCommasWhitespaceAndOpeningComments()
+    {
+        // infer trailing comma style before EnsureMultiline converts single-line object
+        var nestedSingleLine = CstRootNode.Parse("{\n  \"a\": { \"x\": 1 },\n  \"b\": 2,\n}");
+        nestedSingleLine.ObjectValue!.ObjectValue("a")!.Append("y", 2);
+        Assert.Equal(
+            "{\n  \"a\": {\n    \"x\": 1,\n    \"y\": 2,\n  },\n  \"b\": 2,\n}",
+            nestedSingleLine.ToString());
+
+        // empty container whitespace handling
+        var wsArr = CstRootNode.Parse("[   ]");
+        wsArr.ArrayValue!.Append(1);
+        Assert.Equal("[1]", wsArr.ToString());
+
+        var wsArrObj = CstRootNode.Parse("[   ]");
+        wsArrObj.ArrayValue!.Append(new JsoncObject { ["a"] = 1 });
+        Assert.Equal("[\n  {\n    \"a\": 1\n  }\n]", wsArrObj.ToString());
+
+        var wsNewlineArr = CstRootNode.Parse("[ \n ]");
+        wsNewlineArr.ArrayValue!.Append(1);
+        Assert.Equal("[\n  1\n]", wsNewlineArr.ToString());
+
+        var multiBlankArr = CstRootNode.Parse("[\n\n]");
+        multiBlankArr.ArrayValue!.Append(1);
+        Assert.Equal("[\n  1\n]", multiBlankArr.ToString());
+
+        var tripleBlankArr = CstRootNode.Parse("[\n  \n  \n]");
+        tripleBlankArr.ArrayValue!.Append(1);
+        Assert.Equal("[\n  1\n]", tripleBlankArr.ToString());
+
+        var commentSingleLineArr = CstRootNode.Parse("[ /* c */ ]");
+        commentSingleLineArr.ArrayValue!.Append(1);
+        Assert.Equal("[ /* c */ 1 ]", commentSingleLineArr.ToString());
+
+        var commentSingleLineToMulti = CstRootNode.Parse("[ /* c */ ]");
+        commentSingleLineToMulti.ArrayValue!.Append(new JsoncObject { ["a"] = 1 });
+        Assert.Equal("[ /* c */\n  {\n    \"a\": 1\n  }\n]", commentSingleLineToMulti.ToString());
+
+        // single-line array spacing
+        var paddedSingle = CstRootNode.Parse("[ 1 ]");
+        paddedSingle.ArrayValue!.Insert(0, 0);
+        Assert.Equal("[ 0, 1 ]", paddedSingle.ToString());
+
+        var middleInsert = CstRootNode.Parse("[1, 2]");
+        middleInsert.ArrayValue!.Insert(1, 99);
+        Assert.Equal("[1, 99, 2]", middleInsert.ToString());
+
+        // preserve opening-line comments on Insert(0, ...)
+        var openingComment = CstRootNode.Parse("{ // opening\n  \"b\": 2\n}");
+        openingComment.ObjectValue!.Insert(0, "a", 1);
+        Assert.Equal("{ // opening\n  \"a\": 1,\n  \"b\": 2\n}", openingComment.ToString());
+
+        // first item sharing opening brace line gets child indent when displaced
+        var openingLineItem = CstRootNode.Parse("{ \"b\": 2,\n  \"c\": 3\n}");
+        openingLineItem.ObjectValue!.Insert(0, "a", 1);
+        Assert.Equal("{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}", openingLineItem.ToString());
+    }
+
+    [Fact]
+    public void RemovePreservesCommasNewlinesIndentationBomAndMultilineComments()
+    {
+        // single-line first element removal does not leave leading space
+        var single = CstRootNode.Parse("[1, 2]");
+        single.ArrayValue!.RemoveAt(0);
+        Assert.Equal("[2]", single.ToString());
+
+        // multiline inline pair: removing first preserves indent, removing second preserves newline
+        var pair1 = CstRootNode.Parse("[\n  1, 2\n]");
+        pair1.ArrayValue!.RemoveAt(0);
+        Assert.Equal("[\n  2\n]", pair1.ToString());
+
+        var pair2 = CstRootNode.Parse("[\n  1, 2\n]");
+        pair2.ArrayValue!.RemoveAt(1);
+        Assert.Equal("[\n  1\n]", pair2.ToString());
+
+        var pair3 = CstRootNode.Parse("[\n  1, 2,\n  3\n]");
+        pair3.ArrayValue!.RemoveAt(1);
+        Assert.Equal("[\n  1,\n  3\n]", pair3.ToString());
+
+        // missing commas: never delete unrelated comma or fuse tokens
+        var missingComma1 = CstRootNode.Parse("[1, 2 3]", ParseOptions.Loose);
+        missingComma1.ArrayValue!.RemoveAt(1);
+        Assert.Equal("[1, 3]", missingComma1.ToString());
+
+        var missingComma2 = CstRootNode.Parse("[1, 2 3]", ParseOptions.Loose);
+        missingComma2.ArrayValue!.RemoveAt(2);
+        Assert.Equal("[1, 2]", missingComma2.ToString());
+
+        var fuseGuard = CstRootNode.Parse("[1\"a\"2]", ParseOptions.Loose);
+        fuseGuard.ArrayValue!.RemoveAt(1);
+        Assert.Equal("[1 2]", fuseGuard.ToString());
+
+        // multiline block comments: preserve when closing line is shared, remove when unshared
+        var sharedBlock = CstRootNode.Parse("[\n  1, /* line 1\n     line 2 */ 2\n]");
+        sharedBlock.ArrayValue!.RemoveAt(0);
+        Assert.Equal("[\n  /* line 1\n     line 2 */ 2\n]", sharedBlock.ToString());
+
+        var unsharedBlock = CstRootNode.Parse("[\n  1, /* line 1\n     line 2 */\n  2\n]");
+        unsharedBlock.ArrayValue!.RemoveAt(0);
+        Assert.Equal("[\n  2\n]", unsharedBlock.ToString());
+
+        // node on the closing line of a preceding multiline block comment keeps the newline
+        var afterMultilineBlock1 = CstRootNode.Parse("[\n  /* line 1\n     line 2 */ 1,\n  2\n]");
+        afterMultilineBlock1.ArrayValue!.RemoveAt(0);
+        Assert.Equal("[\n  /* line 1\n     line 2 */\n  2\n]", afterMultilineBlock1.ToString());
+
+        var afterMultilineBlock2 = CstRootNode.Parse("[\n  /* line 1\n     line 2 */ 1\n]");
+        afterMultilineBlock2.ArrayValue!.RemoveAt(0);
+        Assert.Equal("[\n  /* line 1\n     line 2 */\n]", afterMultilineBlock2.ToString());
+
+        var afterMultilineBlock3 = CstRootNode.Parse("[\n  /* line 1\n     line 2 */ 1, 2\n]");
+        afterMultilineBlock3.ArrayValue!.RemoveAt(0);
+        Assert.Equal("[\n  /* line 1\n     line 2 */ 2\n]", afterMultilineBlock3.ToString());
+
+        var trailingMultilineAndComment = CstRootNode.Parse("[\n  1, 2 /* line 1\n     line 2 */ /* c2 */\n]");
+        trailingMultilineAndComment.ArrayValue!.RemoveAt(1);
+        Assert.Equal("[\n  1\n]", trailingMultilineAndComment.ToString());
+
+        // first-line line comment removal & BOM preservation
+        var firstLine = CstRootNode.Parse("// header\n{}");
+        firstLine.Children.OfType<CstComment>().First().Remove();
+        Assert.Equal("{}", firstLine.ToString());
+
+        var bomFirstLine = CstRootNode.Parse("\uFEFF// header\n{}");
+        bomFirstLine.Children.OfType<CstComment>().First().Remove();
+        Assert.Equal("\uFEFF{}", bomFirstLine.ToString());
+
+        var bomSpacesFirstLine = CstRootNode.Parse("\uFEFF  // header\n{}");
+        bomSpacesFirstLine.Children.OfType<CstComment>().First().Remove();
+        Assert.Equal("\uFEFF{}", bomSpacesFirstLine.ToString());
+
+        var bomRootVal = CstRootNode.Parse("\uFEFF{}");
+        bomRootVal.Value!.Remove();
+        Assert.Equal("\uFEFF", bomRootVal.ToString());
+    }
+
+    [Fact]
+    public void SameLineCommentsHandleMultilineBlockComments()
+    {
+        var shared = CstRootNode.Parse("[\n  1, /* c1 */ /* line 1\n     line 2 */ 2\n]");
+        var arr = shared.ArrayValue!;
+        var comma = arr.Elements[0].TrailingComma()!;
+        Assert.Equal(new[] { "/* c1 */" }, comma.TrailingCommentsSameLine().Select(c => c.RawValue).ToArray());
+        Assert.Equal(new[] { "/* line 1\n     line 2 */" }, arr.Elements[1].LeadingCommentsSameLine().Select(c => c.RawValue).ToArray());
+
+        var unshared = CstRootNode.Parse("[\n  1, /* c1 */ /* line 1\n     line 2 */\n  2\n]");
+        var commaUnshared = unshared.ArrayValue!.Elements[0].TrailingComma()!;
+        Assert.Equal(
+            new[] { "/* c1 */", "/* line 1\n     line 2 */" },
+            commaUnshared.TrailingCommentsSameLine().Select(c => c.RawValue).ToArray());
+        Assert.Empty(unshared.ArrayValue!.Elements[1].LeadingCommentsSameLine());
+    }
+
+    [Fact]
+    public void IndentationDetectionAndNoEmptyWhitespaceNodes()
+    {
+        // BOM at start of file is not counted as indent
+        var bomCst = CstRootNode.Parse("\uFEFF{\n  \"a\": 1\n}");
+        Assert.Null(bomCst.ObjectValue!.IndentText());
+        Assert.Equal("  ", bomCst.SingleIndentText());
+        bomCst.ObjectValue!.Append("b", 2);
+        Assert.Equal("\uFEFF{\n  \"a\": 1,\n  \"b\": 2\n}", bomCst.ToString());
+        AssertNoEmptyWhitespace(bomCst);
+
+        // BOM + indented root
+        var bomIndented = CstRootNode.Parse("\uFEFF  {\n    \"a\": 1\n  }");
+        Assert.Equal("  ", bomIndented.ObjectValue!.IndentText());
+        Assert.Equal("  ", bomIndented.SingleIndentText());
+        bomIndented.ObjectValue!.Append("b", new JsoncObject { ["c"] = 2 });
+        Assert.Equal("\uFEFF  {\n    \"a\": 1,\n    \"b\": {\n      \"c\": 2\n    }\n  }", bomIndented.ToString());
+        AssertNoEmptyWhitespace(bomIndented);
+
+        // indented root without BOM
+        var indentedRoot = CstRootNode.Parse("  {\n    \"a\": 1\n  }");
+        Assert.Equal("  ", indentedRoot.SingleIndentText());
+        indentedRoot.ObjectValue!.Append("b", new JsoncObject { ["x"] = 1 });
+        Assert.Equal("  {\n    \"a\": 1,\n    \"b\": {\n      \"x\": 1\n    }\n  }", indentedRoot.ToString());
+        AssertNoEmptyWhitespace(indentedRoot);
+
+        // blank line with extra spaces does not pollute indent detection
+        var blankLineSpaces = CstRootNode.Parse("{\n      \n  \"a\": 1\n}");
+        Assert.Equal("  ", blankLineSpaces.SingleIndentText());
+        blankLineSpaces.ObjectValue!.Append("b", 2);
+        Assert.Equal("{\n  \"a\": 1,\n  \"b\": 2\n}", blankLineSpaces.ToString());
+        AssertNoEmptyWhitespace(blankLineSpaces);
+
+        // comment in empty root container provides single indent
+        var commentEmpty = CstRootNode.Parse("{\n    // comment\n}");
+        Assert.Equal("    ", commentEmpty.SingleIndentText());
+        commentEmpty.ObjectValue!.Append("a", 1);
+        Assert.Equal("{\n    // comment\n    \"a\": 1\n}", commentEmpty.ToString());
+        AssertNoEmptyWhitespace(commentEmpty);
+
+        // root-level insertions never create empty CstWhitespace("")
+        var emptyRoot = CstRootNode.Parse("{}");
+        emptyRoot.ObjectValue!.Append("a", new JsoncObject { ["b"] = new JsoncArray { new JsoncObject { ["c"] = 1 } } });
+        AssertNoEmptyWhitespace(emptyRoot);
+    }
+
+    [Fact]
+    public void DeepNestingOperationsAreIterativeAndStackSafe()
+    {
+        const int depth = 512;
+        var deepArrText = new string('[', depth) + "1" + new string(']', depth);
+        var arrCst = CstRootNode.Parse(deepArrText);
+        Assert.Equal(deepArrText, arrCst.ToString());
+        Assert.Equal(deepArrText, arrCst.ToStrictJson());
+        var arrVal = arrCst.ToValue()!;
+        arrCst.SetTrailingCommas(TrailingCommaMode.IfMultiline);
+        arrCst.SetTrailingCommas(TrailingCommaMode.Never);
+
+        var deepObjText = string.Concat(Enumerable.Repeat("{\"q\":", depth)) + "1" + new string('}', depth);
+        var objCst = CstRootNode.Parse(deepObjText);
+        Assert.Equal(deepObjText, objCst.ToString());
+        Assert.Equal(deepObjText, objCst.ToStrictJson());
+        var objVal = objCst.ToValue()!;
+        Assert.Equal(JsoncValueKind.Object, objVal.Kind);
+
+        // building a depth-512 JsoncValue via SetValue is stack-safe
+        var builtRoot = CstRootNode.Parse("");
+        builtRoot.SetValue(arrVal);
+        Assert.Equal(deepArrText, builtRoot.ToStrictJson());
+        Assert.Equal(deepArrText, CstRootNode.Parse(builtRoot.ToString()).ToStrictJson());
+    }
+
+    [Fact]
+    public void ChildHandleRemainsValidWhenRootReferenceDroppedAndFormatsOnlySelf()
+    {
+        static CstObjectProp ParseAndReturnProp()
+        {
+            var root = CstRootNode.Parse("{\n  \"a\": 1,\n  \"b\": 2\n}");
+            return root.ObjectValue!.Get("a")!;
+        }
+
+        var prop = ParseAndReturnProp();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        Assert.Equal("\"a\": 1", prop.ToString());
+        prop.SetValue(42);
+        Assert.Equal("\"a\": 42", prop.ToString());
+        Assert.Equal("{\n  \"a\": 42,\n  \"b\": 2\n}", prop.RootNode!.ToString());
+    }
+
+    private static void AssertNoEmptyWhitespace(CstNode root)
+    {
+        var stack = new Stack<CstNode>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (node is CstWhitespace ws)
+            {
+                Assert.True(ws.Value.Length > 0, "Encountered empty CstWhitespace node.");
+            }
+            else if (node is CstContainerNode container)
+            {
+                foreach (var child in container.Children)
+                {
+                    stack.Push(child);
+                }
+            }
+        }
     }
 }

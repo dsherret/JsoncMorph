@@ -20,9 +20,15 @@ public sealed class CstObjectProp : CstContainerNode
         {
             for (var i = 0; i < _children.Count; i++)
             {
-                if (_children[i] is CstStringLit or CstWordLit)
+                var child = _children[i];
+                if (child is CstToken { Value: ':' })
                 {
-                    return (CstLeafNode)_children[i];
+                    return null;
+                }
+
+                if (child is CstStringLit or CstWordLit)
+                {
+                    return (CstLeafNode)child;
                 }
             }
             return null;
@@ -77,25 +83,13 @@ public sealed class CstObjectProp : CstContainerNode
     {
         get
         {
-            var name = Name;
-            if (name is null || name.ChildIndex < 0)
+            var colonIdx = FindColonIndex();
+            if (colonIdx < 0)
             {
                 return null;
             }
 
-            var i = name.ChildIndex + 1;
-            // skip past the colon token
-            while (i < _children.Count)
-            {
-                if (_children[i] is CstToken { Value: ':' })
-                {
-                    i++;
-                    break;
-                }
-                i++;
-            }
-
-            while (i < _children.Count)
+            for (var i = colonIdx + 1; i < _children.Count; i++)
             {
                 var child = _children[i];
                 if (child is CstObject or CstArray or CstBooleanLit or CstNullKeyword or CstNumberLit or CstStringLit or CstWordLit)
@@ -106,7 +100,6 @@ public sealed class CstObjectProp : CstContainerNode
                 {
                     return null;
                 }
-                i++;
             }
 
             return null;
@@ -164,19 +157,7 @@ public sealed class CstObjectProp : CstContainerNode
     /// </summary>
     public void SetValue(JsoncValue replacement)
     {
-        var existingValue = Value;
-        var valueIndex = existingValue is not null ? existingValue.ChildIndex : _children.Count;
-        var indents = CstMutationHelpers.ComputeIndents(this);
-        var styleInfo = new StyleInfo(
-            RootNode?.NewlineKind() ?? CstNewlineKind.LineFeed,
-            CstMutationHelpers.UsesTrailingCommas(existingValue ?? (CstNode)this));
-
-        if (existingValue is not null)
-        {
-            RemoveChildSetNoParent(valueIndex);
-        }
-
-        CstMutationHelpers.RawInsertValue(this, ref valueIndex, replacement ?? JsoncValue.Null, styleInfo, indents);
+        SetValueCore(replacement ?? JsoncValue.Null);
     }
 
     /// <summary>
@@ -189,8 +170,7 @@ public sealed class CstObjectProp : CstContainerNode
             return obj;
         }
 
-        SetValue(new JsoncObject());
-        return ObjectValue!;
+        return (CstObject)SetValueCore(new JsoncObject());
     }
 
     /// <summary>
@@ -203,8 +183,7 @@ public sealed class CstObjectProp : CstContainerNode
             return arr;
         }
 
-        SetValue(new JsoncArray());
-        return ArrayValue!;
+        return (CstArray)SetValueCore(new JsoncArray());
     }
 
     /// <summary>
@@ -222,4 +201,55 @@ public sealed class CstObjectProp : CstContainerNode
 
     /// <inheritdoc />
     public override void Remove() => CstMutationHelpers.RemoveCommaSeparated(this);
+
+    private CstNode SetValueCore(JsoncValue replacement)
+    {
+        var colonIdx = FindColonIndex();
+        if (colonIdx < 0)
+        {
+            var insertColonAt = Name is { } name ? name.ChildIndex + 1 : 0;
+            RawInsertChild(ref insertColonAt, new CstToken(':'));
+            if (insertColonAt >= _children.Count || !_children[insertColonAt].IsWhitespace)
+            {
+                RawInsertChild(ref insertColonAt, new CstWhitespace(" "));
+            }
+        }
+
+        var existingValue = Value;
+        int valueIndex;
+        var indents = CstMutationHelpers.ComputeIndents(this);
+        var styleInfo = new StyleInfo(
+            RootNode?.NewlineKind() ?? CstNewlineKind.LineFeed,
+            CstMutationHelpers.UsesTrailingCommas(existingValue ?? (CstNode)this));
+
+        if (existingValue is not null)
+        {
+            valueIndex = existingValue.ChildIndex;
+            RemoveChildSetNoParent(valueIndex);
+        }
+        else
+        {
+            valueIndex = _children.Count;
+            if (valueIndex > 0 && _children[valueIndex - 1] is CstToken { Value: ':' })
+            {
+                RawInsertChild(ref valueIndex, new CstWhitespace(" "));
+            }
+        }
+
+        CstMutationHelpers.RawInsertValue(this, ref valueIndex, replacement, styleInfo, indents);
+        return ChildAtIndex(valueIndex - 1)!;
+    }
+
+    private int FindColonIndex()
+    {
+        for (var i = 0; i < _children.Count; i++)
+        {
+            if (_children[i] is CstToken { Value: ':' })
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
 }

@@ -257,9 +257,17 @@ public sealed class JsoncValue
     public static implicit operator JsoncValue(uint value) =>
         new(JsoncValueKind.Number, textValue: value.ToString(CultureInfo.InvariantCulture));
 
+    /// <summary>Implicitly converts a nullable <see cref="uint"/> to a <see cref="JsoncValue"/>.</summary>
+    public static implicit operator JsoncValue(uint? value) =>
+        value.HasValue ? new JsoncValue(JsoncValueKind.Number, textValue: value.Value.ToString(CultureInfo.InvariantCulture)) : Null;
+
     /// <summary>Implicitly converts a <see cref="ulong"/> to a <see cref="JsoncValue"/>.</summary>
     public static implicit operator JsoncValue(ulong value) =>
         new(JsoncValueKind.Number, textValue: value.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>Implicitly converts a nullable <see cref="ulong"/> to a <see cref="JsoncValue"/>.</summary>
+    public static implicit operator JsoncValue(ulong? value) =>
+        value.HasValue ? new JsoncValue(JsoncValueKind.Number, textValue: value.Value.ToString(CultureInfo.InvariantCulture)) : Null;
 
     /// <summary>Implicitly converts a <see cref="float"/> to a <see cref="JsoncValue"/>.</summary>
     public static implicit operator JsoncValue(float value)
@@ -269,8 +277,26 @@ public sealed class JsoncValue
             throw new ArgumentOutOfRangeException(nameof(value), "Non-finite numbers require JsoncValue.RawNumber.");
         }
 
-        return new JsoncValue(JsoncValueKind.Number, textValue: value.ToString(CultureInfo.InvariantCulture));
+        if (value == 0.0f && 1.0f / value < 0.0f)
+        {
+            return new JsoncValue(JsoncValueKind.Number, textValue: "-0");
+        }
+
+#if NET8_0_OR_GREATER
+        var text = value.ToString(CultureInfo.InvariantCulture);
+#else
+        var text = value.ToString("R", CultureInfo.InvariantCulture);
+        if (float.Parse(text, CultureInfo.InvariantCulture) != value)
+        {
+            text = value.ToString("G9", CultureInfo.InvariantCulture);
+        }
+#endif
+        return new JsoncValue(JsoncValueKind.Number, textValue: text);
     }
+
+    /// <summary>Implicitly converts a nullable <see cref="float"/> to a <see cref="JsoncValue"/>.</summary>
+    public static implicit operator JsoncValue(float? value) =>
+        value.HasValue ? (JsoncValue)value.Value : Null;
 
     /// <summary>Implicitly converts a <see cref="double"/> to a <see cref="JsoncValue"/>.</summary>
     public static implicit operator JsoncValue(double value)
@@ -280,7 +306,21 @@ public sealed class JsoncValue
             throw new ArgumentOutOfRangeException(nameof(value), "Non-finite numbers require JsoncValue.RawNumber.");
         }
 
-        return new JsoncValue(JsoncValueKind.Number, textValue: value.ToString(CultureInfo.InvariantCulture));
+        if (value == 0.0 && BitConverter.DoubleToInt64Bits(value) < 0)
+        {
+            return new JsoncValue(JsoncValueKind.Number, textValue: "-0");
+        }
+
+#if NET8_0_OR_GREATER
+        var text = value.ToString(CultureInfo.InvariantCulture);
+#else
+        var text = value.ToString("R", CultureInfo.InvariantCulture);
+        if (double.Parse(text, CultureInfo.InvariantCulture) != value)
+        {
+            text = value.ToString("G17", CultureInfo.InvariantCulture);
+        }
+#endif
+        return new JsoncValue(JsoncValueKind.Number, textValue: text);
     }
 
     /// <summary>Implicitly converts a nullable <see cref="double"/> to a <see cref="JsoncValue"/>.</summary>

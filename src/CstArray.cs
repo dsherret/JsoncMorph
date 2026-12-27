@@ -74,7 +74,7 @@ public sealed class CstArray : CstContainerNode
     /// Updates trailing commas recursively on this array and its descendants.
     /// </summary>
     public void SetTrailingCommas(TrailingCommaMode mode) =>
-        CstMutationHelpers.SetTrailingCommas(mode, this, Elements);
+        CstMutationHelpers.SetTrailingCommas(mode, this);
 
     /// <summary>
     /// Begins configuring a comment- and blank-line-preserving sort of this array's elements.
@@ -89,12 +89,4 @@ public sealed class CstArray : CstContainerNode
 
     /// <inheritdoc />
     public override void Remove() => CstMutationHelpers.RemoveCommaSeparated(this);
-
-    internal static CstArray CreateWithTokens()
-    {
-        var arr = new CstArray();
-        arr.RawAppendChild(new CstToken('['));
-        arr.RawAppendChild(new CstToken(']'));
-        return arr;
-    }
 }

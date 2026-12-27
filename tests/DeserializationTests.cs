@@ -252,4 +252,23 @@ public sealed class DeserializationTests
         Assert.Throws<FormatException>(() => JsoncValue.RawNumber("0x+1").GetInt64());
         Assert.Throws<FormatException>(() => JsoncValue.RawNumber("0x-1").GetInt64());
     }
+
+    [Fact]
+    public void ArrayToValueAndStrictJsonFailWhenElementCannotConvert()
+    {
+        var arrCst = CstRootNode.Parse("[1, \"ok\", 3]");
+        Assert.IsType<CstStringLit>(arrCst.ArrayValue!.Elements[1]).SetRawValue("not-a-string");
+        Assert.Null(arrCst.ToValue());
+        Assert.Equal(string.Empty, arrCst.ToStrictJson());
+
+        // inside an object, the unconvertible array property is skipped cleanly without trailing commas
+        var objCst = CstRootNode.Parse("{ \"a\": 1, \"bad\": [1, \"ok\"], \"b\": 2 }");
+        var badArr = objCst.ObjectValue!.ArrayValue("bad")!;
+        Assert.IsType<CstStringLit>(badArr.Elements[1]).SetRawValue("\"unterminated");
+        var objVal = objCst.ToValue()!;
+        Assert.Equal(1, objVal["a"].GetInt32());
+        Assert.Equal(2, objVal["b"].GetInt32());
+        Assert.False(objVal.TryGetProperty("bad", out _));
+        Assert.Equal("{\"a\":1,\"b\":2}", objCst.ToStrictJson());
+    }
 }
