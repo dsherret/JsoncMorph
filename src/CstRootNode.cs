@@ -24,9 +24,15 @@ public enum TrailingCommaMode
 /// </summary>
 public sealed class CstRootNode : CstContainerNode
 {
+    private CstNewlineKind? _fallbackNewlineKind;
+    private string? _fallbackSingleIndent;
+    private bool? _fallbackUsesTrailingCommas;
+
     internal CstRootNode()
     {
     }
+
+    internal bool? FallbackUsesTrailingCommas => _fallbackUsesTrailingCommas;
 
     /// <summary>
     /// Parses JSONC text into a mutable <see cref="CstRootNode"/>.
@@ -154,6 +160,12 @@ public sealed class CstRootNode : CstContainerNode
     /// </summary>
     public void SetValue(JsoncValue value)
     {
+        SetValueCore(value ?? JsoncValue.Null);
+    }
+
+    private CstNode SetValueCore(JsoncValue value)
+    {
+        CaptureStyleSnapshot();
         var styleInfo = new StyleInfo(NewlineKind(), CstMutationHelpers.UsesTrailingCommas(this));
         var indents = CstMutationHelpers.ComputeIndents(this);
 
@@ -180,7 +192,8 @@ public sealed class CstRootNode : CstContainerNode
             }
         }
 
-        CstMutationHelpers.RawInsertValue(this, ref insertIndex, value ?? JsoncValue.Null, styleInfo, indents);
+        CstMutationHelpers.RawInsertValue(this, ref insertIndex, value, styleInfo, indents);
+        return ChildAtIndex(insertIndex - 1)!;
     }
 
     /// <summary>
@@ -228,44 +241,66 @@ public sealed class CstRootNode : CstContainerNode
     /// <summary>
     /// Detects the single-level indentation text used in this document, or <c>null</c> if it cannot be determined.
     /// </summary>
-    public string? SingleIndentText()
+    public string? SingleIndentText() => DetectLiveSingleIndentText() ?? _fallbackSingleIndent;
+
+    /// <summary>
+    /// Detects the newline style used in this document, defaulting to <see cref="CstNewlineKind.LineFeed"/>.
+    /// </summary>
+    public CstNewlineKind NewlineKind() => DetectLiveNewlineKind() ?? _fallbackNewlineKind ?? CstNewlineKind.LineFeed;
+
+    internal void CaptureStyleSnapshot()
+    {
+        if (DetectLiveNewlineKind() is { } newlineKind)
+        {
+            _fallbackNewlineKind = newlineKind;
+        }
+
+        if (DetectLiveSingleIndentText() is { } singleIndent)
+        {
+            _fallbackSingleIndent = singleIndent;
+        }
+
+        if (CstMutationHelpers.TryDetectTrailingCommas(this, out var usesTrailingCommas))
+        {
+            _fallbackUsesTrailingCommas = usesTrailingCommas;
+        }
+    }
+
+    private string? DetectLiveSingleIndentText()
     {
         var rootValue = Value;
-        if (rootValue is null)
+        if (rootValue is not CstContainerNode rootContainer)
         {
             return null;
         }
 
-        var nonTrivia = rootValue.ChildrenExcludeTriviaAndTokens();
-        if (nonTrivia.Count == 0)
+        var rootIndent = CstMutationHelpers.GetIndentText(rootContainer) ?? string.Empty;
+        for (var i = 0; i < rootContainer._children.Count; i++)
         {
-            return null;
-        }
+            var child = rootContainer._children[i];
+            if (child.IsWhitespace || child.IsNewline || child.IsToken)
+            {
+                continue;
+            }
 
-        CstWhitespace? lastWhitespace = null;
-        foreach (var prev in nonTrivia[0].PreviousSiblings())
-        {
-            if (prev is CstWhitespace ws)
+            if (CstMutationHelpers.GetIndentText(child) is { } childIndent)
             {
-                lastWhitespace = ws;
-            }
-            else if (prev.IsNewline)
-            {
-                return lastWhitespace?.Value;
-            }
-            else
-            {
-                lastWhitespace = null;
+                if (rootIndent.Length == 0)
+                {
+                    return childIndent;
+                }
+
+                if (childIndent.StartsWith(rootIndent, StringComparison.Ordinal) && childIndent.Length > rootIndent.Length)
+                {
+                    return childIndent.Substring(rootIndent.Length);
+                }
             }
         }
 
         return null;
     }
 
-    /// <summary>
-    /// Detects the newline style used in this document, defaulting to <see cref="CstNewlineKind.LineFeed"/>.
-    /// </summary>
-    public CstNewlineKind NewlineKind()
+    private CstNewlineKind? DetectLiveNewlineKind()
     {
         var queue = new Queue<CstContainerNode>();
         queue.Enqueue(this);
@@ -286,7 +321,7 @@ public sealed class CstRootNode : CstContainerNode
             }
         }
 
-        return CstNewlineKind.LineFeed;
+        return null;
     }
 
     /// <summary>
@@ -321,15 +356,7 @@ public sealed class CstRootNode : CstContainerNode
     /// <inheritdoc />
     public override void Remove() => ClearChildren();
 
-    private CstObject SetAndGetEmptyObject()
-    {
-        SetValue(new JsoncObject());
-        return ObjectValue!;
-    }
+    private CstObject SetAndGetEmptyObject() => (CstObject)SetValueCore(new JsoncObject());
 
-    private CstArray SetAndGetEmptyArray()
-    {
-        SetValue(new JsoncArray());
-        return ArrayValue!;
-    }
+    private CstArray SetAndGetEmptyArray() => (CstArray)SetValueCore(new JsoncArray());
 }

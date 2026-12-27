@@ -85,4 +85,27 @@ public sealed class JsoncValueTests
         Assert.Throws<ArgumentOutOfRangeException>(() => { JsoncValue _ = double.PositiveInfinity; });
         Assert.Throws<ArgumentOutOfRangeException>(() => { JsoncValue _ = float.NegativeInfinity; });
     }
+
+    [Fact]
+    public void NegativeZeroAndNullableNumericConversionsWork()
+    {
+        JsoncValue negZeroDouble = -0.0;
+        JsoncValue negZeroFloat = -0.0f;
+        Assert.Equal("-0", negZeroDouble.GetRawNumber());
+        Assert.Equal("-0", negZeroFloat.GetRawNumber());
+
+        float? fVal = 1.5f;
+        float? fNull = null;
+        uint? uVal = 42u;
+        uint? uNull = null;
+        ulong? ulVal = ulong.MaxValue;
+        ulong? ulNull = null;
+
+        Assert.Equal("1.5", ((JsoncValue)fVal).GetRawNumber());
+        Assert.True(((JsoncValue)fNull).IsNull);
+        Assert.Equal("42", ((JsoncValue)uVal).GetRawNumber());
+        Assert.True(((JsoncValue)uNull).IsNull);
+        Assert.Equal(ulong.MaxValue.ToString(), ((JsoncValue)ulVal).GetRawNumber());
+        Assert.True(((JsoncValue)ulNull).IsNull);
+    }
 }

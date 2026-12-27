@@ -139,8 +139,7 @@ public sealed class CstObject : CstContainerNode
             return prop.ObjectValue;
         }
 
-        Append(name, new JsoncObject());
-        return ObjectValue(name);
+        return Append(name, new JsoncObject()).ObjectValue;
     }
 
     /// <summary>
@@ -150,28 +149,10 @@ public sealed class CstObject : CstContainerNode
     {
         if (Get(name) is { } prop)
         {
-            if (prop.Value is CstObject existingObj)
-            {
-                return existingObj;
-            }
-
-            if (prop.Value is { } existingVal)
-            {
-                var idx = existingVal.ChildIndex;
-                existingVal.RemoveRaw();
-                var obj = CreateWithTokens();
-                prop.RawInsertChild(ref idx, obj);
-                return obj;
-            }
-
-            var endIdx = prop.ChildCount;
-            var newObj = CreateWithTokens();
-            prop.RawInsertChild(ref endIdx, newObj);
-            return newObj;
+            return prop.ObjectValueOrSet();
         }
 
-        Append(name, new JsoncObject());
-        return ObjectValue(name)!;
+        return Append(name, new JsoncObject()).ObjectValue!;
     }
 
     /// <summary>
@@ -189,8 +170,7 @@ public sealed class CstObject : CstContainerNode
             return prop.ArrayValue;
         }
 
-        Append(name, new JsoncArray());
-        return ArrayValue(name);
+        return Append(name, new JsoncArray()).ArrayValue;
     }
 
     /// <summary>
@@ -200,28 +180,10 @@ public sealed class CstObject : CstContainerNode
     {
         if (Get(name) is { } prop)
         {
-            if (prop.Value is CstArray existingArr)
-            {
-                return existingArr;
-            }
-
-            if (prop.Value is { } existingVal)
-            {
-                var idx = existingVal.ChildIndex;
-                existingVal.RemoveRaw();
-                var arr = CstArray.CreateWithTokens();
-                prop.RawInsertChild(ref idx, arr);
-                return arr;
-            }
-
-            var endIdx = prop.ChildCount;
-            var newArr = CstArray.CreateWithTokens();
-            prop.RawInsertChild(ref endIdx, newArr);
-            return newArr;
+            return prop.ArrayValueOrSet();
         }
 
-        Append(name, new JsoncArray());
-        return ArrayValue(name)!;
+        return Append(name, new JsoncArray()).ArrayValue!;
     }
 
     /// <summary>
@@ -233,7 +195,7 @@ public sealed class CstObject : CstContainerNode
     /// Updates trailing commas recursively on this object and its descendants.
     /// </summary>
     public void SetTrailingCommas(TrailingCommaMode mode) =>
-        CstMutationHelpers.SetTrailingCommas(mode, this, Properties);
+        CstMutationHelpers.SetTrailingCommas(mode, this);
 
     /// <summary>
     /// Begins configuring a comment- and blank-line-preserving sort of this object's properties.
@@ -249,17 +211,11 @@ public sealed class CstObject : CstContainerNode
     /// <inheritdoc />
     public override void Remove() => CstMutationHelpers.RemoveCommaSeparated(this);
 
-    internal static CstObject CreateWithTokens()
-    {
-        var obj = new CstObject();
-        obj.RawAppendChild(new CstToken('{'));
-        obj.RawAppendChild(new CstToken('}'));
-        return obj;
-    }
-
     private CstObjectProp InsertOrAppend(int? index, string propName, JsoncValue value)
     {
+        // infer trailing comma convention before EnsureMultiline converts a single-line object
+        var usesTrailingCommas = CstMutationHelpers.UsesTrailingCommas(this);
         EnsureMultiline();
-        return (CstObjectProp)CstMutationHelpers.InsertOrAppendProperty(this, Properties, index, propName, value);
+        return (CstObjectProp)CstMutationHelpers.InsertOrAppendProperty(this, Properties, index, propName, value, usesTrailingCommas);
     }
 }

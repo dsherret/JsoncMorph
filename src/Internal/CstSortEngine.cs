@@ -46,7 +46,7 @@ internal static class CstSortEngine
         Action<List<SortableGroup>> sortChunk)
     {
         var children = container.Children;
-        if (children.Count < 2 || !children[0].IsToken || !children[children.Count - 1].IsToken)
+        if (!CstMutationHelpers.HasDelimiters(container))
         {
             return;
         }

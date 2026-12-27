@@ -231,6 +231,8 @@ public sealed class CstComment : CstLeafNode
     /// </summary>
     public bool IsBlockComment => !IsLineComment;
 
+    internal bool IsMultiline => _rawValue.IndexOf('\n') >= 0 || _rawValue.IndexOf('\r') >= 0;
+
     /// <summary>
     /// Sets the raw comment text, which should start with <c>//</c> or be enclosed in <c>/* ... */</c>.
     /// </summary>
@@ -244,21 +246,64 @@ public sealed class CstComment : CstLeafNode
     {
         if (IsLineComment)
         {
+            var parent = Parent;
+            var nextSibling = NextSibling;
+            List<CstWhitespace>? leadingWhitespace = null;
+            CstNewline? precedingNewline = null;
+            var reachedStartOfParent = true;
+
             foreach (var node in PreviousSiblings())
             {
-                if (node.IsWhitespace)
+                if (node is CstWhitespace ws)
                 {
-                    node.RemoveRaw();
+                    leadingWhitespace ??= new List<CstWhitespace>();
+                    leadingWhitespace.Add(ws);
                 }
                 else
                 {
-                    if (node.IsNewline)
+                    if (node is CstNewline newline)
                     {
-                        node.RemoveRaw();
+                        precedingNewline = newline;
                     }
+                    reachedStartOfParent = false;
                     break;
                 }
             }
+
+            var isFirstLineAtRoot = reachedStartOfParent && parent is CstRootNode;
+
+            if (leadingWhitespace is not null)
+            {
+                for (var i = 0; i < leadingWhitespace.Count; i++)
+                {
+                    var ws = leadingWhitespace[i];
+                    if (isFirstLineAtRoot && ws.ChildIndex == 0 && ws.Value.Length > 0 && ws.Value[0] == '\uFEFF')
+                    {
+                        if (ws.Value.Length > 1)
+                        {
+                            ws.SetValue("\uFEFF");
+                        }
+                    }
+                    else
+                    {
+                        ws.RemoveRaw();
+                    }
+                }
+            }
+
+            if (precedingNewline is not null)
+            {
+                precedingNewline.RemoveRaw();
+            }
+
+            RemoveRaw();
+
+            if (isFirstLineAtRoot && nextSibling is CstNewline)
+            {
+                nextSibling.RemoveRaw();
+            }
+
+            return;
         }
 
         RemoveRaw();

@@ -217,6 +217,10 @@ public abstract class CstNode
             if (sibling is CstComment comment)
             {
                 yield return comment;
+                if (comment.IsMultiline)
+                {
+                    yield break;
+                }
             }
             else if (!sibling.IsWhitespace)
             {
@@ -230,27 +234,59 @@ public abstract class CstNode
     /// </summary>
     public IEnumerable<CstComment> TrailingCommentsSameLine()
     {
+        List<CstComment>? singleLineComments = null;
+
         foreach (var sibling in NextSiblings())
         {
             if (sibling.IsNewline)
             {
-                break;
+                if (singleLineComments is not null)
+                {
+                    for (var i = 0; i < singleLineComments.Count; i++)
+                    {
+                        yield return singleLineComments[i];
+                    }
+                }
+                yield break;
             }
-            if (!sibling.IsComment && !sibling.IsWhitespace)
+
+            if (sibling is CstComment comment)
+            {
+                if (!comment.IsMultiline)
+                {
+                    singleLineComments ??= new List<CstComment>();
+                    singleLineComments.Add(comment);
+                    continue;
+                }
+
+                // single-line comments before a multiline block comment are separated from later lines
+                if (singleLineComments is not null)
+                {
+                    for (var i = 0; i < singleLineComments.Count; i++)
+                    {
+                        yield return singleLineComments[i];
+                    }
+                }
+
+                if (!CstMutationHelpers.HasNonTriviaOnClosingLine(comment))
+                {
+                    yield return comment;
+                }
+
+                yield break;
+            }
+
+            if (!sibling.IsWhitespace)
             {
                 yield break;
             }
         }
 
-        foreach (var sibling in NextSiblings())
+        if (singleLineComments is not null)
         {
-            if (sibling is CstComment comment)
+            for (var i = 0; i < singleLineComments.Count; i++)
             {
-                yield return comment;
-            }
-            else if (!sibling.IsWhitespace)
-            {
-                yield break;
+                yield return singleLineComments[i];
             }
         }
     }
@@ -413,9 +449,34 @@ public abstract class CstContainerNode : CstNode
     /// <inheritdoc />
     public override void WriteTo(StringBuilder builder)
     {
-        for (var i = 0; i < _children.Count; i++)
+        if (builder is null)
         {
-            _children[i].WriteTo(builder);
+            throw new ArgumentNullException(nameof(builder));
+        }
+
+        var stack = new Stack<(CstContainerNode Container, int Index)>();
+        stack.Push((this, 0));
+
+        while (stack.Count > 0)
+        {
+            var (container, index) = stack.Pop();
+            while (index < container._children.Count)
+            {
+                var child = container._children[index++];
+                if (child is CstContainerNode childContainer)
+                {
+                    if (index < container._children.Count)
+                    {
+                        stack.Push((container, index));
+                    }
+                    container = childContainer;
+                    index = 0;
+                }
+                else
+                {
+                    child.WriteTo(builder);
+                }
+            }
         }
     }
 
