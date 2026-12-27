@@ -12,6 +12,9 @@ internal sealed class Scanner
     private int _index;
     private int _tokenStart;
     private Token? _currentToken;
+    private int _negNumChainStart = -1;
+    private int _negNumChainEnd = -1;
+    private bool _negNumChainResult;
 
     public Scanner(string text, ParseOptions options)
     {
@@ -34,11 +37,11 @@ internal sealed class Scanner
 
     public Token? Scan()
     {
+        _currentToken = null;
         SkipWhitespace();
         _tokenStart = _index;
         if (_index >= _text.Length)
         {
-            _currentToken = null;
             return null;
         }
 
@@ -102,19 +105,19 @@ internal sealed class Scanner
             case '.' when _index + 1 < _text.Length && IsAsciiDigit(_text[_index + 1]):
                 token = ScanNumber();
                 break;
-            case 'I' when _allowNonFiniteNumbers && TryMoveWholeWord("Infinity"):
+            case 'I' when _allowNonFiniteNumbers && TryMoveKeyword("Infinity"):
                 token = new Token(TokenKind.Number, new TextSpan(_tokenStart, _index), "Infinity");
                 break;
-            case 'N' when _allowNonFiniteNumbers && TryMoveWholeWord("NaN"):
+            case 'N' when _allowNonFiniteNumbers && TryMoveKeyword("NaN"):
                 token = new Token(TokenKind.Number, new TextSpan(_tokenStart, _index), "NaN");
                 break;
-            case 't' when TryMoveWord("true"):
+            case 't' when TryMoveKeyword("true"):
                 token = new Token(TokenKind.Boolean, new TextSpan(_tokenStart, _index), boolValue: true);
                 break;
-            case 'f' when TryMoveWord("false"):
+            case 'f' when TryMoveKeyword("false"):
                 token = new Token(TokenKind.Boolean, new TextSpan(_tokenStart, _index), boolValue: false);
                 break;
-            case 'n' when TryMoveWord("null"):
+            case 'n' when TryMoveKeyword("null"):
                 token = new Token(TokenKind.Null, new TextSpan(_tokenStart, _index));
                 break;
             default:
@@ -166,22 +169,27 @@ internal sealed class Scanner
     private Token ScanNumber()
     {
         var startIndex = _index;
+        var isUnaryPlus = false;
+        var isNegative = false;
+        var hasBareDecimalPoint = false;
 
         if (_index < _text.Length)
         {
             if (_text[_index] == '+')
             {
-                if (!_allowUnaryPlusNumbers)
-                {
-                    throw CreateErrorForCurrentToken(JsoncParseErrorKind.UnaryPlusNumbersNotAllowed);
-                }
+                isUnaryPlus = true;
                 _index++;
             }
             else if (_text[_index] == '-')
             {
+                isNegative = true;
                 _index++;
             }
         }
+
+        var missingDigitError = isNegative
+            ? JsoncParseErrorKind.ExpectedDigitFollowingNegativeSign
+            : JsoncParseErrorKind.ExpectedDigit;
 
         if (_index < _text.Length && _text[_index] == '0')
         {
@@ -189,11 +197,6 @@ internal sealed class Scanner
 
             if (_index < _text.Length && (_text[_index] == 'x' || _text[_index] == 'X'))
             {
-                if (!_allowHexadecimalNumbers)
-                {
-                    throw CreateErrorForCurrentToken(JsoncParseErrorKind.HexadecimalNumbersNotAllowed);
-                }
-
                 _index++;
 
                 if (_index >= _text.Length || !IsAsciiHexDigit(_text[_index]))
@@ -204,6 +207,16 @@ internal sealed class Scanner
                 while (_index < _text.Length && IsAsciiHexDigit(_text[_index]))
                 {
                     _index++;
+                }
+
+                if (isUnaryPlus && !_allowUnaryPlusNumbers)
+                {
+                    throw CreateErrorForCurrentToken(JsoncParseErrorKind.UnaryPlusNumbersNotAllowed);
+                }
+
+                if (!_allowHexadecimalNumbers)
+                {
+                    throw CreateErrorForCurrentToken(JsoncParseErrorKind.HexadecimalNumbersNotAllowed);
                 }
 
                 return new Token(
@@ -222,18 +235,18 @@ internal sealed class Scanner
         }
         else if (_index < _text.Length && _text[_index] == '.' && _index + 1 < _text.Length && IsAsciiDigit(_text[_index + 1]))
         {
-            if (!_allowBareDecimalPointNumbers)
-            {
-                throw CreateErrorForCurrentToken(JsoncParseErrorKind.BareDecimalPointNumbersNotAllowed);
-            }
+            hasBareDecimalPoint = true;
         }
         else if (_index < _text.Length && (_text[_index] == 'I' || _text[_index] == 'N'))
         {
-            // only reached after a sign, so unlike in Scan there is no word to keep whole
             var word = _text[_index] == 'I' ? "Infinity" : "NaN";
-            if (!TryMoveWord(word))
+            if (!TryMoveKeyword(word, allowNonFiniteLookahead: true))
             {
-                throw CreateErrorForCurrentChar(JsoncParseErrorKind.ExpectedDigitFollowingNegativeSign);
+                throw CreateErrorForCurrentChar(missingDigitError);
+            }
+            if (isUnaryPlus && !_allowUnaryPlusNumbers)
+            {
+                throw CreateErrorForCurrentToken(JsoncParseErrorKind.UnaryPlusNumbersNotAllowed);
             }
             if (!_allowNonFiniteNumbers)
             {
@@ -246,16 +259,16 @@ internal sealed class Scanner
         }
         else
         {
-            throw CreateErrorForCurrentChar(JsoncParseErrorKind.ExpectedDigitFollowingNegativeSign);
+            throw CreateErrorForCurrentChar(missingDigitError);
         }
 
         if (_index < _text.Length && _text[_index] == '.')
         {
             _index++;
 
-            if (!_allowBareDecimalPointNumbers && (_index >= _text.Length || !IsAsciiDigit(_text[_index])))
+            if (_index >= _text.Length || !IsAsciiDigit(_text[_index]))
             {
-                throw CreateErrorForCurrentToken(JsoncParseErrorKind.BareDecimalPointNumbersNotAllowed);
+                hasBareDecimalPoint = true;
             }
 
             while (_index < _text.Length && IsAsciiDigit(_text[_index]))
@@ -289,6 +302,16 @@ internal sealed class Scanner
             {
                 _index++;
             }
+        }
+
+        if (isUnaryPlus && !_allowUnaryPlusNumbers)
+        {
+            throw CreateErrorForCurrentToken(JsoncParseErrorKind.UnaryPlusNumbersNotAllowed);
+        }
+
+        if (hasBareDecimalPoint && !_allowBareDecimalPointNumbers)
+        {
+            throw CreateErrorForCurrentToken(JsoncParseErrorKind.BareDecimalPointNumbersNotAllowed);
         }
 
         return new Token(
@@ -350,7 +373,12 @@ internal sealed class Scanner
             var c = _text[_index];
             if (c < 0x80)
             {
-                if (IsAsciiWhitespace(c) || c == ':')
+                if (IsAsciiWhitespace(c) || c is ':' or ',' or '{' or '}' or '[' or ']')
+                {
+                    break;
+                }
+
+                if (c == '/' && _index + 1 < _text.Length && (_text[_index + 1] == '/' || _text[_index + 1] == '*'))
                 {
                     break;
                 }
@@ -367,7 +395,7 @@ internal sealed class Scanner
             }
             else
             {
-                if (char.IsWhiteSpace(_text, _index))
+                if (IsNonAsciiJsonWhitespace(c))
                 {
                     break;
                 }
@@ -401,7 +429,7 @@ internal sealed class Scanner
             var c = _text[_index];
             if (c <= ' ')
             {
-                if (c is ' ' or '\t' or '\n' or '\r' or '\v' or '\f')
+                if (IsAsciiWhitespace(c))
                 {
                     _index++;
                     continue;
@@ -409,9 +437,9 @@ internal sealed class Scanner
                 break;
             }
 
-            if (c >= 0x80 && char.IsWhiteSpace(_text, _index))
+            if (c >= 0x80 && IsNonAsciiJsonWhitespace(c))
             {
-                _index += CharLengthAt(_index);
+                _index++;
                 continue;
             }
 
@@ -419,7 +447,7 @@ internal sealed class Scanner
         }
     }
 
-    private bool TryMoveWord(string word)
+    private bool TryMoveKeyword(string word, bool allowNonFiniteLookahead = false)
     {
         var end = _index + word.Length;
         if (end > _text.Length)
@@ -435,11 +463,12 @@ internal sealed class Scanner
         if (end < _text.Length)
         {
             var next = _text[end];
-            if (IsAsciiAlphanumeric(next) || next == '$')
+            if (IsWordContinuationChar(next, end))
             {
                 return false;
             }
-            if (next >= 0x80 && char.IsLetterOrDigit(_text, end))
+
+            if (next == '-' && !StartsNegativeNumberAt(end, allowNonFiniteLookahead || _allowNonFiniteNumbers))
             {
                 return false;
             }
@@ -449,15 +478,94 @@ internal sealed class Scanner
         return true;
     }
 
-    // like TryMoveWord, but also refuses - and _ so keys like Infinity_count or NaN-key scan as one word
-    private bool TryMoveWholeWord(string word)
+    private bool StartsNegativeNumberAt(int minusIndex, bool allowNonFiniteLookahead)
     {
-        var end = _index + word.Length;
-        if (end < _text.Length && (_text[end] == '-' || _text[end] == '_'))
+        if (allowNonFiniteLookahead && minusIndex >= _negNumChainStart && minusIndex < _negNumChainEnd)
         {
-            return false;
+            return _negNumChainResult;
         }
-        return TryMoveWord(word);
+
+        var pos = minusIndex + 1;
+        var result = false;
+        while (pos < _text.Length)
+        {
+            var c = _text[pos];
+            if (IsAsciiDigit(c))
+            {
+                result = true;
+                break;
+            }
+
+            if (c == '.' && pos + 1 < _text.Length && IsAsciiDigit(_text[pos + 1]))
+            {
+                result = true;
+                break;
+            }
+
+            if (!allowNonFiniteLookahead)
+            {
+                result = false;
+                break;
+            }
+
+            string? word = c == 'I' ? "Infinity" : c == 'N' ? "NaN" : null;
+            if (word is null)
+            {
+                result = false;
+                break;
+            }
+
+            var end = pos + word.Length;
+            if (end > _text.Length || string.CompareOrdinal(_text, pos, word, 0, word.Length) != 0)
+            {
+                result = false;
+                break;
+            }
+
+            if (end == _text.Length)
+            {
+                result = true;
+                pos = end;
+                break;
+            }
+
+            var next = _text[end];
+            if (IsWordContinuationChar(next, end))
+            {
+                result = false;
+                pos = end;
+                break;
+            }
+
+            if (next == '-')
+            {
+                pos = end + 1;
+                continue;
+            }
+
+            result = true;
+            pos = end;
+            break;
+        }
+
+        if (allowNonFiniteLookahead && pos > minusIndex + 1)
+        {
+            _negNumChainStart = minusIndex;
+            _negNumChainEnd = pos;
+            _negNumChainResult = result;
+        }
+
+        return result;
+    }
+
+    private bool IsWordContinuationChar(char c, int index)
+    {
+        if (c < 0x80)
+        {
+            return IsAsciiAlphanumeric(c) || c == '_' || c == '$';
+        }
+
+        return char.IsLetterOrDigit(_text, index);
     }
 
     private int CharLengthAt(int index)
@@ -477,4 +585,8 @@ internal sealed class Scanner
 
     private static bool IsAsciiWhitespace(char c) =>
         c is ' ' or '\t' or '\n' or '\r' or '\v' or '\f';
+
+    // JSON5 whitespace includes UTF-8 BOM (U+FEFF) and Unicode space/line separators, excluding NEL (U+0085)
+    private static bool IsNonAsciiJsonWhitespace(char c) =>
+        c == '\uFEFF' || (c != '\u0085' && char.IsWhiteSpace(c));
 }

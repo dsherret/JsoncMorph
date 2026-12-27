@@ -219,4 +219,37 @@ public sealed class DeserializationTests
         Assert.True(double.IsNegativeInfinity(nums[7].GetDouble()));
         Assert.True(double.IsNaN(nums[8].GetDouble()));
     }
+
+    [Fact]
+    public void HexadecimalNumbersOutsideInt64RangeAndEdgeValues()
+    {
+        var root = CstRootNode.Parse(
+            "[0x8000000000000000, 0xFFFFFFFFFFFFFFFF, -0x8000000000000000, -0xFFFFFFFFFFFFFFFF, -0x0, 0x10000000000000000]",
+            ParseOptions.Loose);
+
+        Assert.Equal(
+            "[9223372036854775808,18446744073709551615,-9223372036854775808,-18446744073709551615,-0,18446744073709551616]",
+            root.ToStrictJson());
+
+        var value = root.ToValue()!;
+        Assert.Equal(0x8000_0000_0000_0000UL, value[0].GetUInt64());
+        Assert.Throws<OverflowException>(() => value[0].GetInt64());
+        Assert.Equal(ulong.MaxValue, value[1].GetUInt64());
+        Assert.Equal((decimal)ulong.MaxValue, value[1].GetDecimal());
+        Assert.Equal(long.MinValue, value[2].GetInt64());
+        Assert.Equal(-(decimal)ulong.MaxValue, value[3].GetDecimal());
+        Assert.Throws<OverflowException>(() => value[3].GetInt64());
+        Assert.True(double.IsNegative(value[4].GetDouble()));
+        Assert.Equal(0.0, value[4].GetDouble());
+        Assert.Equal(18446744073709551616m, value[5].GetDecimal());
+
+        Assert.Throws<FormatException>(() => JsoncValue.RawNumber("+-1").GetInt32());
+        Assert.Throws<FormatException>(() => JsoncValue.RawNumber("-+1").GetInt64());
+        Assert.Throws<FormatException>(() => JsoncValue.RawNumber("--1").GetDouble());
+        Assert.Throws<FormatException>(() => JsoncValue.RawNumber("++1").GetDecimal());
+        Assert.Throws<FormatException>(() => JsoncValue.RawNumber("+ -1").GetInt32());
+        Assert.Throws<FormatException>(() => JsoncValue.RawNumber("+ 1").GetInt32());
+        Assert.Throws<FormatException>(() => JsoncValue.RawNumber("0x+1").GetInt64());
+        Assert.Throws<FormatException>(() => JsoncValue.RawNumber("0x-1").GetInt64());
+    }
 }

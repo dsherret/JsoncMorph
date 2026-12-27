@@ -141,6 +141,11 @@ public sealed class JsoncValue
     public long GetInt64() => NumberCodec.ParseInt64(GetRawNumber());
 
     /// <summary>
+    /// Parses the numeric value as a 64-bit unsigned integer (supporting decimal, unary plus, and hexadecimal literals).
+    /// </summary>
+    public ulong GetUInt64() => NumberCodec.ParseUInt64(GetRawNumber());
+
+    /// <summary>
     /// Parses the numeric value as a double-precision floating-point number.
     /// </summary>
     public double GetDouble() => NumberCodec.ParseDouble(GetRawNumber());

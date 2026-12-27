@@ -28,6 +28,14 @@ internal static class StringCodec
             {
                 return DecodeEscapedString(text, startIndex, i, quote, isDoubleQuote, allowExtendedEscapes, out endIndex);
             }
+
+            if (c < 0x20)
+            {
+                throw JsoncParseException.Create(
+                    text,
+                    new TextSpan(i, i + 1),
+                    JsoncParseErrorKind.UnescapedControlCharacterInString);
+            }
         }
 
         throw JsoncParseException.Create(
@@ -47,7 +55,16 @@ internal static class StringCodec
         }
 
         // the scanner already validated this text, or the caller set it raw, so decode leniently
-        return DecodeString(rawValue, 0, allowExtendedEscapes: true, out _);
+        var decoded = DecodeString(rawValue, 0, allowExtendedEscapes: true, out var endIndex);
+        if (endIndex != rawValue.Length)
+        {
+            throw JsoncParseException.Create(
+                rawValue,
+                new TextSpan(endIndex, rawValue.Length),
+                JsoncParseErrorKind.UnexpectedToken);
+        }
+
+        return decoded;
     }
 
     public static bool TryDecodeRawString(string rawValue, out string? decoded)
@@ -159,7 +176,7 @@ internal static class StringCodec
                 }
 
                 var escaped = text[i];
-                if (allowExtendedEscapes && TryDecodeExtendedEscape(text, ref i, escaped, escapeStart, sb))
+                if (allowExtendedEscapes && TryDecodeExtendedEscape(text, ref i, escaped, escapeStart, quote, sb))
                 {
                     i++;
                     segmentStart = i;
@@ -210,7 +227,7 @@ internal static class StringCodec
                         i++;
                         break;
                     case 'u':
-                        DecodeUnicodeEscape(text, ref i, escapeStart, sb);
+                        DecodeUnicodeEscape(text, ref i, escapeStart, quote, sb);
                         i++;
                         break;
                     default:
@@ -218,6 +235,13 @@ internal static class StringCodec
                 }
 
                 segmentStart = i;
+            }
+            else if (c < 0x20)
+            {
+                throw JsoncParseException.Create(
+                    text,
+                    new TextSpan(i, i + 1),
+                    JsoncParseErrorKind.UnescapedControlCharacterInString);
             }
             else
             {
@@ -236,6 +260,7 @@ internal static class StringCodec
         ref int index,
         char escaped,
         int escapeStart,
+        char quote,
         StringBuilder sb)
     {
         switch (escaped)
@@ -247,7 +272,7 @@ internal static class StringCodec
                 // \0 must not be followed by an ASCII digit, which would make it an octal escape
                 if (index + 1 < text.Length && IsAsciiDigit(text[index + 1]))
                 {
-                    throw CreateEscapeError(text, escapeStart, index, JsoncParseErrorKind.InvalidEscape);
+                    throw CreateEscapeError(text, escapeStart, index + 1, JsoncParseErrorKind.InvalidEscape);
                 }
                 sb.Append('\0');
                 return true;
@@ -259,7 +284,7 @@ internal static class StringCodec
                     index++;
                     if (index >= text.Length || !TryHexDigit(text[index], out var digit))
                     {
-                        throw CreateEscapeError(text, escapeStart, index, JsoncParseErrorKind.ExpectedTwoHexDigits);
+                        throw CreateHexEscapeError(text, escapeStart, index, quote, JsoncParseErrorKind.ExpectedTwoHexDigits);
                     }
                     value = (value * 16) + digit;
                 }
@@ -289,47 +314,40 @@ internal static class StringCodec
             case 't':
                 return false;
             default:
+                if (escaped < 0x20)
+                {
+                    throw CreateEscapeError(text, escapeStart, index, JsoncParseErrorKind.InvalidEscape);
+                }
                 sb.Append(escaped);
                 return true;
         }
     }
 
-    private static void DecodeUnicodeEscape(string text, ref int index, int escapeStart, StringBuilder sb)
+    private static void DecodeUnicodeEscape(string text, ref int index, int escapeStart, char quote, StringBuilder sb)
     {
-        var hexValue = ReadFourHexDigits(text, ref index, escapeStart, out var hexStr);
+        var hexValue = ReadFourHexDigits(text, ref index, escapeStart, quote, out var hexStr);
+        var firstEscapeEnd = index + 1;
 
         if (hexValue is >= 0xD800 and <= 0xDBFF)
         {
             // high surrogate must be followed by low surrogate (\uXXXX)
-            index++;
-            if (index >= text.Length || text[index] != '\\')
+            if (index + 2 >= text.Length || text[index + 1] != '\\' || text[index + 2] != 'u')
             {
-                throw CreateEscapeError(
+                throw JsoncParseException.Create(
                     text,
-                    escapeStart,
-                    index,
+                    new TextSpan(escapeStart, firstEscapeEnd),
                     JsoncParseErrorKind.InvalidUnicodeEscapeSequence,
                     $"{hexStr} (unpaired high surrogate)");
             }
 
-            index++;
-            if (index >= text.Length || text[index] != 'u')
-            {
-                throw CreateEscapeError(
-                    text,
-                    escapeStart,
-                    index,
-                    JsoncParseErrorKind.InvalidUnicodeEscapeSequence,
-                    $"{hexStr} (unpaired high surrogate)");
-            }
-
-            var hexValue2 = ReadFourHexDigits(text, ref index, escapeStart, out _);
+            var secondEscapeStart = index + 1;
+            index += 2;
+            var hexValue2 = ReadFourHexDigits(text, ref index, secondEscapeStart, quote, out _);
             if (hexValue2 is < 0xDC00 or > 0xDFFF)
             {
-                throw CreateEscapeError(
+                throw JsoncParseException.Create(
                     text,
-                    escapeStart,
-                    index,
+                    new TextSpan(escapeStart, index + 1),
                     JsoncParseErrorKind.InvalidUnicodeEscapeSequence,
                     $"{hexStr} (high surrogate not followed by low surrogate)");
             }
@@ -339,10 +357,9 @@ internal static class StringCodec
         }
         else if (hexValue is >= 0xDC00 and <= 0xDFFF)
         {
-            throw CreateEscapeError(
+            throw JsoncParseException.Create(
                 text,
-                escapeStart,
-                index,
+                new TextSpan(escapeStart, firstEscapeEnd),
                 JsoncParseErrorKind.InvalidUnicodeEscapeSequence,
                 $"{hexStr} (unpaired low surrogate)");
         }
@@ -352,7 +369,7 @@ internal static class StringCodec
         }
     }
 
-    private static int ReadFourHexDigits(string text, ref int index, int escapeStart, out string hexStr)
+    private static int ReadFourHexDigits(string text, ref int index, int escapeStart, char quote, out string hexStr)
     {
         var start = index + 1;
         var value = 0;
@@ -361,13 +378,28 @@ internal static class StringCodec
             index++;
             if (index >= text.Length || !TryHexDigit(text[index], out var digit))
             {
-                throw CreateEscapeError(text, escapeStart, index, JsoncParseErrorKind.ExpectedFourHexDigits);
+                throw CreateHexEscapeError(text, escapeStart, index, quote, JsoncParseErrorKind.ExpectedFourHexDigits);
             }
             value = (value * 16) + digit;
         }
 
         hexStr = text.Substring(start, 4);
         return value;
+    }
+
+    private static JsoncParseException CreateHexEscapeError(
+        string text,
+        int escapeStart,
+        int currentIndex,
+        char quote,
+        JsoncParseErrorKind kind)
+    {
+        if (currentIndex >= text.Length || text[currentIndex] == quote || text[currentIndex] < 0x20)
+        {
+            return JsoncParseException.Create(text, new TextSpan(escapeStart, currentIndex), kind);
+        }
+
+        return CreateEscapeError(text, escapeStart, currentIndex, kind);
     }
 
     private static JsoncParseException CreateEscapeError(
