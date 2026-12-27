@@ -63,12 +63,18 @@ public sealed class CstObjectProp : CstContainerNode
                 return 0;
             }
 
-            var props = obj.Properties;
-            for (var i = 0; i < props.Count; i++)
+            var propIdx = 0;
+            var children = obj._children;
+            for (var i = 0; i < children.Count; i++)
             {
-                if (ReferenceEquals(props[i], this))
+                var child = children[i];
+                if (ReferenceEquals(child, this))
                 {
-                    return i;
+                    return propIdx;
+                }
+                if (child is CstObjectProp)
+                {
+                    propIdx++;
                 }
             }
 
@@ -83,15 +89,20 @@ public sealed class CstObjectProp : CstContainerNode
     {
         get
         {
-            var colonIdx = FindColonIndex();
-            if (colonIdx < 0)
+            var seenColon = false;
+            var children = _children;
+            for (var i = 0; i < children.Count; i++)
             {
-                return null;
-            }
+                var child = children[i];
+                if (!seenColon)
+                {
+                    if (child is CstToken { Value: ':' })
+                    {
+                        seenColon = true;
+                    }
+                    continue;
+                }
 
-            for (var i = colonIdx + 1; i < _children.Count; i++)
-            {
-                var child = _children[i];
                 if (child is CstObject or CstArray or CstBooleanLit or CstNullKeyword or CstNumberLit or CstStringLit or CstWordLit)
                 {
                     return child;
@@ -123,9 +134,16 @@ public sealed class CstObjectProp : CstContainerNode
     {
         get
         {
-            foreach (var sibling in PreviousSiblings())
+            var parent = Parent;
+            if (parent is null || ChildIndex <= 0)
             {
-                if (sibling is CstObjectProp prop)
+                return null;
+            }
+
+            var children = parent._children;
+            for (var i = ChildIndex - 1; i >= 0; i--)
+            {
+                if (children[i] is CstObjectProp prop)
                 {
                     return prop;
                 }
@@ -141,9 +159,16 @@ public sealed class CstObjectProp : CstContainerNode
     {
         get
         {
-            foreach (var sibling in NextSiblings())
+            var parent = Parent;
+            if (parent is null || ChildIndex < 0)
             {
-                if (sibling is CstObjectProp prop)
+                return null;
+            }
+
+            var children = parent._children;
+            for (var i = ChildIndex + 1; i < children.Count; i++)
+            {
+                if (children[i] is CstObjectProp prop)
                 {
                     return prop;
                 }
@@ -170,7 +195,7 @@ public sealed class CstObjectProp : CstContainerNode
             return obj;
         }
 
-        return (CstObject)SetValueCore(new JsoncObject());
+        return (CstObject)SetValueCore(JsoncValue.EmptyObject);
     }
 
     /// <summary>
@@ -183,7 +208,7 @@ public sealed class CstObjectProp : CstContainerNode
             return arr;
         }
 
-        return (CstArray)SetValueCore(new JsoncArray());
+        return (CstArray)SetValueCore(JsoncValue.EmptyArray);
     }
 
     /// <summary>
@@ -232,36 +257,43 @@ public sealed class CstObjectProp : CstContainerNode
         if (colonIdx < 0)
         {
             var insertColonAt = Name is { } name ? name.ChildIndex + 1 : 0;
-            RawInsertChild(ref insertColonAt, new CstToken(':'));
+            var batch = new NodeBatch();
+            batch.Add(new CstToken(':'));
             if (insertColonAt >= _children.Count || !_children[insertColonAt].IsWhitespace)
             {
-                RawInsertChild(ref insertColonAt, new CstWhitespace(" "));
+                batch.Add(new CstWhitespace(TextSlice.SingleSpace));
             }
+            RawInsertBatch(ref insertColonAt, ref batch);
         }
 
         var existingValue = Value;
-        int valueIndex;
-        var indents = CstMutationHelpers.ComputeIndents(this);
-        var styleInfo = new StyleInfo(
-            RootNode?.NewlineKind() ?? CstNewlineKind.LineFeed,
-            CstMutationHelpers.UsesTrailingCommas(existingValue ?? (CstNode)this));
-
-        if (existingValue is not null)
+        CstNode built;
+        if (CstMutationHelpers.TryBuildSimpleValue(replacement, out var simple))
         {
-            valueIndex = existingValue.ChildIndex;
-            RemoveChildSetNoParent(valueIndex);
+            built = simple;
         }
         else
         {
-            valueIndex = _children.Count;
-            if (valueIndex > 0 && _children[valueIndex - 1] is CstToken { Value: ':' })
-            {
-                RawInsertChild(ref valueIndex, new CstWhitespace(" "));
-            }
+            var indents = CstMutationHelpers.ComputeIndents(this);
+            var styleInfo = new StyleInfo(
+                RootNode?.NewlineKind() ?? CstNewlineKind.LineFeed,
+                CstMutationHelpers.UsesTrailingCommas(existingValue ?? (CstNode)this));
+            built = CstMutationHelpers.BuildValueNode(replacement, styleInfo, indents);
         }
 
-        CstMutationHelpers.RawInsertValue(this, ref valueIndex, replacement, styleInfo, indents);
-        return ChildAtIndex(valueIndex - 1)!;
+        if (existingValue is not null)
+        {
+            RawReplaceChild(existingValue.ChildIndex, built);
+            return built;
+        }
+
+        if (_children.Count > 0 && _children[_children.Count - 1] is CstToken { Value: ':' })
+        {
+            RawAppendChild(new CstWhitespace(TextSlice.SingleSpace));
+        }
+
+        RawAppendChild(built);
+        return built;
     }
 
     private int FindColonIndex()

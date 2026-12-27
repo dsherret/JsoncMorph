@@ -1,3 +1,4 @@
+using System.Text;
 using Xunit;
 
 namespace JsoncMorph.Tests;
@@ -871,6 +872,175 @@ public sealed class CstMutationTests
         prop.SetValue(42);
         Assert.Equal("\"a\": 42", prop.ToString());
         Assert.Equal("{\n  \"a\": 42,\n  \"b\": 2\n}", prop.RootNode!.ToString());
+    }
+
+    [Fact]
+    public void InPlaceReplacementAndBatchedMutationsMaintainChildIndices()
+    {
+        var root = CstRootNode.Parse("{\n  \"a\": 1,\n  \"b\": 2\n}");
+        var obj = root.ObjectValue!;
+        var propA = obj.Get("a")!;
+        var oldVal = propA.Value!;
+
+        // scalar in-place replacement detaches old child and keeps exact child indices
+        propA.SetValue("hello");
+        Assert.Null(oldVal.Parent);
+        Assert.Equal(-1, oldVal.ChildIndex);
+        Assert.Same(propA, propA.Value!.Parent);
+        AssertTreeInvariants(root);
+
+        // empty container and nested container replacement
+        propA.SetValue(new JsoncObject());
+        Assert.Equal("{}", propA.Value!.ToString());
+        AssertTreeInvariants(root);
+
+        propA.SetValue(new JsoncObject
+        {
+            ["nested1"] = new JsoncObject { ["x"] = 1, ["y"] = new JsoncArray { new JsoncObject { ["z"] = true } } },
+            ["nested2"] = new JsoncObject { ["w"] = 2 },
+        });
+        AssertTreeInvariants(root);
+        Assert.Equal(
+            "{\n  \"a\": {\n    \"nested1\": {\n      \"x\": 1,\n      \"y\": [\n        {\n          \"z\": true\n        }\n      ]\n    },\n    \"nested2\": {\n      \"w\": 2\n    }\n  },\n  \"b\": 2\n}",
+            root.ToString());
+
+        // ReplaceWith on property (scalar + nested)
+        var propB = obj.Get("b")!;
+        var replacedB = (CstObjectProp)propB.ReplaceWith("b2", 99)!;
+        Assert.Null(propB.Parent);
+        Assert.Equal(-1, propB.ChildIndex);
+        Assert.Equal(1, replacedB.PropertyIndex);
+        Assert.Same(propA, replacedB.PreviousProperty);
+        Assert.Same(replacedB, propA.NextProperty);
+        AssertTreeInvariants(root);
+
+        // sequential append and mid-insert
+        for (var i = 0; i < 12; i++)
+        {
+            obj.Append($"k{i}", i);
+        }
+        obj.Insert(0, "first", true);
+        obj.Insert(3, "mid", false);
+        AssertTreeInvariants(root);
+
+        // batched removal with preceding comma separated by comment/newline
+        var arrRoot = CstRootNode.Parse("[\n  1,\n  /* keep */\n  2\n]");
+        var arr = arrRoot.ArrayValue!;
+        foreach (var child in arr.Children)
+        {
+            if (child.IsTrivia || child.IsToken)
+            {
+                Assert.Null(child.ElementIndex);
+            }
+        }
+        var elem2 = arr.Elements[1];
+        Assert.Equal(1, elem2.ElementIndex);
+        elem2.Remove();
+        Assert.Null(elem2.Parent);
+        Assert.Equal(-1, elem2.ChildIndex);
+        Assert.Equal("[\n  1\n  /* keep */\n]", arrRoot.ToString());
+        AssertTreeInvariants(arrRoot);
+
+        // batched removal with immediately adjacent preceding comma
+        var compactArr = CstRootNode.Parse("[1,2]");
+        compactArr.ArrayValue!.RemoveAt(1);
+        Assert.Equal("[1]", compactArr.ToString());
+        AssertTreeInvariants(compactArr);
+        Assert.Throws<ArgumentOutOfRangeException>(() => compactArr.ArrayValue!.RemoveAt(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => compactArr.ArrayValue!.RemoveAt(1));
+
+        // batched removal in missing-comma mode inserts separating space
+        var missingCommaArr = CstRootNode.Parse("[\"a\"\"b\"\"c\"]", ParseOptions.Loose);
+        missingCommaArr.ArrayValue!.RemoveAt(1);
+        Assert.Equal("[\"a\" \"c\"]", missingCommaArr.ToString());
+        AssertTreeInvariants(missingCommaArr);
+    }
+
+    [Fact]
+    public void LeafAndContainerToStringMatchesWriteToAcrossAllNodeTypes()
+    {
+        var input = "\uFEFF{\r\n  // line\r  wordKey: 'str',\n  /* block */\n  \"arr\": [true, false, null, 123, {}]\r\n}";
+        var root = CstRootNode.Parse(input, ParseOptions.Loose);
+        Assert.Equal(input, root.ToString());
+
+        var sb = new StringBuilder();
+        root.WriteTo(sb);
+        Assert.Equal(input, sb.ToString());
+
+        // verify every descendant leaf and container produces identical ToString() and WriteTo() output
+        var stack = new Stack<CstNode>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            var nodeSb = new StringBuilder();
+            node.WriteTo(nodeSb);
+            Assert.Equal(nodeSb.ToString(), node.ToString());
+            if (node is CstContainerNode container)
+            {
+                foreach (var child in container.Children)
+                {
+                    stack.Push(child);
+                }
+            }
+        }
+
+        // empty root and detached custom token char
+        Assert.Equal("", CstRootNode.Parse("").ToString());
+        var customTokRoot = CstRootNode.Parse("{}");
+        var openTok = (CstToken)customTokRoot.ObjectValue!.ChildAtIndex(0)!;
+        openTok.SetValue('(');
+        Assert.Equal("(", openTok.ToString());
+    }
+
+    [Fact]
+    public void NewlineKindDetectsAcrossDepthsAndPinCommentHeadersFastPathMatchesCustomRule()
+    {
+        Assert.Equal(CstNewlineKind.LineFeed, CstRootNode.Parse("{}").NewlineKind());
+        Assert.Equal(CstNewlineKind.CarriageReturnLineFeed, CstRootNode.Parse("\r\n{}").NewlineKind());
+        Assert.Equal(CstNewlineKind.CarriageReturnLineFeed, CstRootNode.Parse("{\r\n  \"a\": 1\r\n}").NewlineKind());
+        Assert.Equal(CstNewlineKind.CarriageReturnLineFeed, CstRootNode.Parse("{\"a\": {\r\n  \"b\": 1\r\n}}").NewlineKind());
+        Assert.Equal(CstNewlineKind.CarriageReturn, CstRootNode.Parse("[[[\r1\r]]]").NewlineKind());
+
+        var sortInput = "{\n  // c1\n  \"c\": 3,\n\n  // section header\n  \"b\": 2,\n  // attached\n  \"a\": 1,\n}";
+        var fastRoot = CstRootNode.Parse(sortInput);
+        var customRoot = CstRootNode.Parse(sortInput);
+        fastRoot.ObjectValue!.SortProperties().PinCommentHeaders().ByKey(p => p.DecodedName, StringComparer.Ordinal);
+        customRoot.ObjectValue!.SortProperties()
+            .PinCommentHeadersWith((e, comments) => e.HasBlankLineBefore() ? comments.Count : 0)
+            .ByKey(p => p.DecodedName, StringComparer.Ordinal);
+        Assert.Equal(customRoot.ToString(), fastRoot.ToString());
+
+        var fastGrouped = CstRootNode.Parse(sortInput);
+        var customGrouped = CstRootNode.Parse(sortInput);
+        fastGrouped.ObjectValue!.SortProperties().WithinGroups().PinCommentHeaders().ByKey(p => p.DecodedName, StringComparer.Ordinal);
+        customGrouped.ObjectValue!.SortProperties()
+            .WithinGroups()
+            .PinCommentHeadersWith((e, comments) => e.HasBlankLineBefore() ? comments.Count : 0)
+            .ByKey(p => p.DecodedName, StringComparer.Ordinal);
+        Assert.Equal(customGrouped.ToString(), fastGrouped.ToString());
+    }
+
+    private static void AssertTreeInvariants(CstContainerNode root)
+    {
+        AssertNoEmptyWhitespace(root);
+        var stack = new Stack<CstContainerNode>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var container = stack.Pop();
+            var children = container.Children;
+            for (var i = 0; i < children.Count; i++)
+            {
+                var child = children[i];
+                Assert.Same(container, child.Parent);
+                Assert.Equal(i, child.ChildIndex);
+                if (child is CstContainerNode childContainer)
+                {
+                    stack.Push(childContainer);
+                }
+            }
+        }
     }
 
     private static void AssertNoEmptyWhitespace(CstNode root)

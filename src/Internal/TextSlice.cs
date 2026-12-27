@@ -61,6 +61,35 @@ internal struct TextSlice
         }
     }
 
+#if NET8_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly int CopyTo(Span<char> destination)
+    {
+        if (_length < 0)
+        {
+            _text.AsSpan().CopyTo(destination);
+            return _text.Length;
+        }
+
+        _text.AsSpan(_start, _length).CopyTo(destination);
+        return _length;
+    }
+#else
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly int CopyTo(char[] destination, int destIndex)
+    {
+        if (_length < 0)
+        {
+            var len = _text.Length;
+            _text.CopyTo(0, destination, destIndex, len);
+            return len;
+        }
+
+        _text.CopyTo(_start, destination, destIndex, _length);
+        return _length;
+    }
+#endif
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool EqualsOrdinal(string other)
     {

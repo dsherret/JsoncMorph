@@ -1,5 +1,6 @@
 #if NET8_0_OR_GREATER
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
@@ -40,12 +41,14 @@ public abstract class CstNode
                 return selfRoot;
             }
 
-            foreach (var ancestor in Ancestors())
+            var current = Parent;
+            while (current is not null)
             {
-                if (ancestor is CstRootNode root)
+                if (current is CstRootNode root)
                 {
                     return root;
                 }
+                current = current.Parent;
             }
 
             return null;
@@ -133,17 +136,23 @@ public abstract class CstNode
     {
         get
         {
-            if (Parent is not CstArray array)
+            if (Parent is not CstArray array || !CstArray.IsElementNode(this))
             {
                 return null;
             }
 
-            var elements = array.Elements;
-            for (var i = 0; i < elements.Count; i++)
+            var elemIdx = 0;
+            var children = array._children;
+            for (var i = 0; i < children.Count; i++)
             {
-                if (ReferenceEquals(elements[i], this))
+                var child = children[i];
+                if (ReferenceEquals(child, this))
                 {
-                    return i;
+                    return elemIdx;
+                }
+                if (CstArray.IsElementNode(child))
+                {
+                    elemIdx++;
                 }
             }
 
@@ -409,7 +418,7 @@ public abstract class CstNode
 /// </summary>
 public abstract class CstContainerNode : CstNode
 {
-    internal readonly List<CstNode> _children = new();
+    internal List<CstNode> _children = new();
 
     internal CstContainerNode()
     {
@@ -454,30 +463,268 @@ public abstract class CstContainerNode : CstNode
             throw new ArgumentNullException(nameof(builder));
         }
 
-        var stack = new Stack<(CstContainerNode Container, int Index)>();
-        stack.Push((this, 0));
-
-        while (stack.Count > 0)
+        if (_children.Count == 0)
         {
-            var (container, index) = stack.Pop();
-            while (index < container._children.Count)
+            return;
+        }
+
+        Stack<(CstContainerNode Container, int Index)>? stack = null;
+        var container = this;
+        var index = 0;
+
+        while (true)
+        {
+            var children = container._children;
+            while (index < children.Count)
             {
-                var child = container._children[index++];
-                if (child is CstContainerNode childContainer)
+                var child = children[index++];
+                switch (child)
                 {
-                    if (index < container._children.Count)
-                    {
-                        stack.Push((container, index));
-                    }
-                    container = childContainer;
-                    index = 0;
-                }
-                else
-                {
-                    child.WriteTo(builder);
+                    case CstToken tok:
+                        builder.Append(tok.Value);
+                        break;
+                    case CstWhitespace ws:
+                        ws.ValueSlice.AppendTo(builder);
+                        break;
+                    case CstStringLit str:
+                        str.RawSlice.AppendTo(builder);
+                        break;
+                    case CstNewline nl:
+                        builder.Append(nl.Kind switch
+                        {
+                            CstNewlineKind.CarriageReturnLineFeed => "\r\n",
+                            CstNewlineKind.CarriageReturn => "\r",
+                            _ => "\n",
+                        });
+                        break;
+                    case CstNumberLit num:
+                        num.RawSlice.AppendTo(builder);
+                        break;
+                    case CstContainerNode childContainer:
+                        if (index < children.Count)
+                        {
+                            stack ??= new Stack<(CstContainerNode, int)>(16);
+                            stack.Push((container, index));
+                        }
+                        container = childContainer;
+                        children = container._children;
+                        index = 0;
+                        break;
+                    case CstBooleanLit b:
+                        builder.Append(b.Value ? "true" : "false");
+                        break;
+                    case CstComment comment:
+                        comment.RawSlice.AppendTo(builder);
+                        break;
+                    case CstNullKeyword:
+                        builder.Append("null");
+                        break;
+                    case CstWordLit word:
+                        word.RawSlice.AppendTo(builder);
+                        break;
                 }
             }
+
+            if (stack is null || stack.Count == 0)
+            {
+                return;
+            }
+
+            (container, index) = stack.Pop();
         }
+    }
+
+    /// <inheritdoc />
+    public override string ToString()
+    {
+        if (_children.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        Stack<(CstContainerNode Container, int Index)>? stack = null;
+        var totalLength = ComputeTotalLength(this, ref stack);
+        if (totalLength == 0)
+        {
+            return string.Empty;
+        }
+
+#if NET8_0_OR_GREATER
+        return string.Create(totalLength, (Root: this, Stack: stack), static (span, state) =>
+        {
+            var stack = state.Stack;
+            var container = state.Root;
+            var index = 0;
+            var pos = 0;
+
+            while (true)
+            {
+                var children = container._children;
+                while (index < children.Count)
+                {
+                    var child = children[index++];
+                    switch (child)
+                    {
+                        case CstToken tok:
+                            span[pos++] = tok.Value;
+                            break;
+                        case CstWhitespace ws:
+                            pos += ws.ValueSlice.CopyTo(span.Slice(pos));
+                            break;
+                        case CstStringLit str:
+                            pos += str.RawSlice.CopyTo(span.Slice(pos));
+                            break;
+                        case CstNewline nl:
+                            if (nl.Kind == CstNewlineKind.CarriageReturnLineFeed)
+                            {
+                                span[pos++] = '\r';
+                                span[pos++] = '\n';
+                            }
+                            else
+                            {
+                                span[pos++] = nl.Kind == CstNewlineKind.CarriageReturn ? '\r' : '\n';
+                            }
+                            break;
+                        case CstNumberLit num:
+                            pos += num.RawSlice.CopyTo(span.Slice(pos));
+                            break;
+                        case CstContainerNode childContainer:
+                            if (index < children.Count)
+                            {
+                                stack ??= new Stack<(CstContainerNode, int)>(16);
+                                stack.Push((container, index));
+                            }
+                            container = childContainer;
+                            children = container._children;
+                            index = 0;
+                            break;
+                        case CstBooleanLit b:
+                            if (b.Value)
+                            {
+                                span[pos++] = 't';
+                                span[pos++] = 'r';
+                                span[pos++] = 'u';
+                                span[pos++] = 'e';
+                            }
+                            else
+                            {
+                                span[pos++] = 'f';
+                                span[pos++] = 'a';
+                                span[pos++] = 'l';
+                                span[pos++] = 's';
+                                span[pos++] = 'e';
+                            }
+                            break;
+                        case CstComment comment:
+                            pos += comment.RawSlice.CopyTo(span.Slice(pos));
+                            break;
+                        case CstNullKeyword:
+                            span[pos++] = 'n';
+                            span[pos++] = 'u';
+                            span[pos++] = 'l';
+                            span[pos++] = 'l';
+                            break;
+                        case CstWordLit word:
+                            pos += word.RawSlice.CopyTo(span.Slice(pos));
+                            break;
+                    }
+                }
+
+                if (stack is null || stack.Count == 0)
+                {
+                    return;
+                }
+
+                (container, index) = stack.Pop();
+            }
+        });
+#else
+        var chars = new char[totalLength];
+        var container = this;
+        var index = 0;
+        var pos = 0;
+
+        while (true)
+        {
+            var children = container._children;
+            while (index < children.Count)
+            {
+                var child = children[index++];
+                switch (child)
+                {
+                    case CstToken tok:
+                        chars[pos++] = tok.Value;
+                        break;
+                    case CstWhitespace ws:
+                        pos += ws.ValueSlice.CopyTo(chars, pos);
+                        break;
+                    case CstStringLit str:
+                        pos += str.RawSlice.CopyTo(chars, pos);
+                        break;
+                    case CstNewline nl:
+                        if (nl.Kind == CstNewlineKind.CarriageReturnLineFeed)
+                        {
+                            chars[pos++] = '\r';
+                            chars[pos++] = '\n';
+                        }
+                        else
+                        {
+                            chars[pos++] = nl.Kind == CstNewlineKind.CarriageReturn ? '\r' : '\n';
+                        }
+                        break;
+                    case CstNumberLit num:
+                        pos += num.RawSlice.CopyTo(chars, pos);
+                        break;
+                    case CstContainerNode childContainer:
+                        if (index < children.Count)
+                        {
+                            stack ??= new Stack<(CstContainerNode, int)>(16);
+                            stack.Push((container, index));
+                        }
+                        container = childContainer;
+                        children = container._children;
+                        index = 0;
+                        break;
+                    case CstBooleanLit b:
+                        if (b.Value)
+                        {
+                            chars[pos++] = 't';
+                            chars[pos++] = 'r';
+                            chars[pos++] = 'u';
+                            chars[pos++] = 'e';
+                        }
+                        else
+                        {
+                            chars[pos++] = 'f';
+                            chars[pos++] = 'a';
+                            chars[pos++] = 'l';
+                            chars[pos++] = 's';
+                            chars[pos++] = 'e';
+                        }
+                        break;
+                    case CstComment comment:
+                        pos += comment.RawSlice.CopyTo(chars, pos);
+                        break;
+                    case CstNullKeyword:
+                        chars[pos++] = 'n';
+                        chars[pos++] = 'u';
+                        chars[pos++] = 'l';
+                        chars[pos++] = 'l';
+                        break;
+                    case CstWordLit word:
+                        pos += word.RawSlice.CopyTo(chars, pos);
+                        break;
+                }
+            }
+
+            if (stack is null || stack.Count == 0)
+            {
+                return new string(chars);
+            }
+
+            (container, index) = stack.Pop();
+        }
+#endif
     }
 
     internal void RawAppendChild(CstNode child)
@@ -488,12 +735,14 @@ public abstract class CstContainerNode : CstNode
         _children.Add(child);
     }
 
-    internal void RawAppendChildren(IReadOnlyList<CstNode> children)
+    internal void RawReplaceChild(int index, CstNode replacement)
     {
-        for (var i = 0; i < children.Count; i++)
-        {
-            RawAppendChild(children[i]);
-        }
+        var old = _children[index];
+        old.Parent = null;
+        old.ChildIndex = -1;
+        replacement.Parent = this;
+        replacement.ChildIndex = index;
+        _children[index] = replacement;
     }
 
     internal void RawInsertChild(ref int index, CstNode child)
@@ -503,16 +752,57 @@ public abstract class CstContainerNode : CstNode
         index++;
     }
 
-    internal void RawInsertChildren(ref int index, IReadOnlyList<CstNode> children)
+    internal void RawInsertBatch(ref int index, ref NodeBatch batch)
     {
-        if (children.Count == 0)
+        var count = batch.Count;
+        if (count == 0)
         {
             return;
         }
 
-        _children.InsertRange(index, children);
+        if (count == 1)
+        {
+            RawInsertChild(ref index, batch.Get(0));
+            return;
+        }
+
+        var oldCount = _children.Count;
+        var newCount = oldCount + count;
+#if NET8_0_OR_GREATER
+        if (_children.Capacity < newCount)
+        {
+            _children.EnsureCapacity(newCount);
+        }
+        CollectionsMarshal.SetCount(_children, newCount);
+        var span = CollectionsMarshal.AsSpan(_children);
+        if (index < oldCount)
+        {
+            span.Slice(index, oldCount - index).CopyTo(span.Slice(index + count));
+        }
+        for (var k = 0; k < count; k++)
+        {
+            span[index + k] = batch.Get(k);
+        }
+#else
+        if (_children.Capacity < newCount)
+        {
+            _children.Capacity = Math.Max(newCount, _children.Capacity == 0 ? 4 : _children.Capacity * 2);
+        }
+        for (var k = 0; k < count; k++)
+        {
+            _children.Add(null!);
+        }
+        for (var i = oldCount - 1; i >= index; i--)
+        {
+            _children[i + count] = _children[i];
+        }
+        for (var k = 0; k < count; k++)
+        {
+            _children[index + k] = batch.Get(k);
+        }
+#endif
         UpdateChildParentsFrom(index);
-        index += children.Count;
+        index += count;
     }
 
     internal void RawSetChildren(List<CstNode> children)
@@ -523,8 +813,7 @@ public abstract class CstContainerNode : CstNode
             _children[i].ChildIndex = -1;
         }
 
-        _children.Clear();
-        _children.AddRange(children);
+        _children = children;
         UpdateChildParentsFrom(0);
     }
 
@@ -540,6 +829,126 @@ public abstract class CstContainerNode : CstNode
         child.Parent = null;
         child.ChildIndex = -1;
         UpdateChildParentsFrom(index);
+    }
+
+    internal void RemoveChildRange(int start, int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        var end = start + count;
+        for (var i = start; i < end; i++)
+        {
+            var child = _children[i];
+            child.Parent = null;
+            child.ChildIndex = -1;
+        }
+
+        _children.RemoveRange(start, count);
+        UpdateChildParentsFrom(start);
+    }
+
+    // requires 0 <= singleIndex < rangeStart and rangeStart + rangeCount <= _children.Count
+    internal void RemoveSingleAndRange(int singleIndex, int rangeStart, int rangeCount)
+    {
+        System.Diagnostics.Debug.Assert(
+            singleIndex >= 0 &&
+            singleIndex < rangeStart &&
+            rangeCount >= 0 &&
+            rangeStart + rangeCount <= _children.Count);
+
+        var children = _children;
+        var single = children[singleIndex];
+        single.Parent = null;
+        single.ChildIndex = -1;
+
+        var rangeEnd = rangeStart + rangeCount;
+        for (var i = rangeStart; i < rangeEnd; i++)
+        {
+            var child = children[i];
+            child.Parent = null;
+            child.ChildIndex = -1;
+        }
+
+        var dst = singleIndex;
+        for (var i = singleIndex + 1; i < rangeStart; i++)
+        {
+            children[dst++] = children[i];
+        }
+
+        var totalCount = children.Count;
+        for (var i = rangeEnd; i < totalCount; i++)
+        {
+            children[dst++] = children[i];
+        }
+
+        children.RemoveRange(dst, totalCount - dst);
+        UpdateChildParentsFrom(singleIndex);
+    }
+
+    private static int ComputeTotalLength(CstContainerNode root, ref Stack<(CstContainerNode Container, int Index)>? stack)
+    {
+        var total = 0;
+        var container = root;
+        var index = 0;
+
+        while (true)
+        {
+            var children = container._children;
+            while (index < children.Count)
+            {
+                var child = children[index++];
+                switch (child)
+                {
+                    case CstToken:
+                        total += 1;
+                        break;
+                    case CstWhitespace ws:
+                        total += ws.Length;
+                        break;
+                    case CstStringLit str:
+                        total += str.RawSlice.Length;
+                        break;
+                    case CstNewline nl:
+                        total += nl.Kind == CstNewlineKind.CarriageReturnLineFeed ? 2 : 1;
+                        break;
+                    case CstNumberLit num:
+                        total += num.RawSlice.Length;
+                        break;
+                    case CstContainerNode childContainer:
+                        if (index < children.Count)
+                        {
+                            stack ??= new Stack<(CstContainerNode, int)>(16);
+                            stack.Push((container, index));
+                        }
+                        container = childContainer;
+                        children = container._children;
+                        index = 0;
+                        break;
+                    case CstBooleanLit b:
+                        total += b.Value ? 4 : 5;
+                        break;
+                    case CstComment comment:
+                        total += comment.RawSlice.Length;
+                        break;
+                    case CstNullKeyword:
+                        total += 4;
+                        break;
+                    case CstWordLit word:
+                        total += word.RawSlice.Length;
+                        break;
+                }
+            }
+
+            if (stack is null || stack.Count == 0)
+            {
+                return total;
+            }
+
+            (container, index) = stack.Pop();
+        }
     }
 
     private void UpdateChildParentsFrom(int startIndex)

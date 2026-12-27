@@ -22,7 +22,7 @@ public sealed class CstArray : CstContainerNode
             for (var i = 0; i < _children.Count; i++)
             {
                 var child = _children[i];
-                if (child is CstContainerNode or CstBooleanLit or CstNullKeyword or CstNumberLit or CstStringLit or CstWordLit)
+                if (IsElementNode(child))
                 {
                     result ??= new List<CstNode>();
                     result.Add(child);
@@ -36,7 +36,7 @@ public sealed class CstArray : CstContainerNode
     /// Appends an element to the end of the array and returns the inserted CST node.
     /// </summary>
     public CstNode Append(JsoncValue value) =>
-        CstMutationHelpers.InsertOrAppendElement(this, Elements, null, value);
+        CstMutationHelpers.InsertOrAppendElement(this, null, value);
 
     /// <summary>
     /// Inserts an element at the specified element <paramref name="index"/> and returns the inserted CST node.
@@ -48,7 +48,7 @@ public sealed class CstArray : CstContainerNode
             throw new ArgumentOutOfRangeException(nameof(index));
         }
 
-        return CstMutationHelpers.InsertOrAppendElement(this, Elements, index, value);
+        return CstMutationHelpers.InsertOrAppendElement(this, index, value);
     }
 
     /// <summary>
@@ -56,13 +56,27 @@ public sealed class CstArray : CstContainerNode
     /// </summary>
     public void RemoveAt(int index)
     {
-        var elements = Elements;
-        if ((uint)index >= (uint)elements.Count)
+        if (index < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(index));
         }
 
-        elements[index].Remove();
+        var elemIdx = 0;
+        for (var i = 0; i < _children.Count; i++)
+        {
+            var child = _children[i];
+            if (IsElementNode(child))
+            {
+                if (elemIdx == index)
+                {
+                    child.Remove();
+                    return;
+                }
+                elemIdx++;
+            }
+        }
+
+        throw new ArgumentOutOfRangeException(nameof(index));
     }
 
     /// <summary>
@@ -89,4 +103,7 @@ public sealed class CstArray : CstContainerNode
 
     /// <inheritdoc />
     public override void Remove() => CstMutationHelpers.RemoveCommaSeparated(this);
+
+    internal static bool IsElementNode(CstNode node) =>
+        node is CstContainerNode or CstBooleanLit or CstNullKeyword or CstNumberLit or CstStringLit or CstWordLit;
 }
