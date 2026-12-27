@@ -202,6 +202,30 @@ public sealed class CstObjectProp : CstContainerNode
     /// <inheritdoc />
     public override void Remove() => CstMutationHelpers.RemoveCommaSeparated(this);
 
+    internal bool HasName(string name)
+    {
+        for (var i = 0; i < _children.Count; i++)
+        {
+            var child = _children[i];
+            if (child is CstToken { Value: ':' })
+            {
+                return false;
+            }
+
+            if (child is CstStringLit str)
+            {
+                return str.MatchesDecoded(name);
+            }
+
+            if (child is CstWordLit word)
+            {
+                return word.MatchesName(name);
+            }
+        }
+
+        return false;
+    }
+
     private CstNode SetValueCore(JsoncValue replacement)
     {
         var colonIdx = FindColonIndex();

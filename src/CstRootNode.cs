@@ -48,7 +48,7 @@ public sealed class CstRootNode : CstContainerNode
             throw new ArgumentNullException(nameof(text));
         }
 
-        return AstParser.ParseToCst(text, options ?? ParseOptions.Default);
+        return CstParser.Parse(text, options ?? ParseOptions.Default);
     }
 
     /// <summary>
@@ -79,7 +79,7 @@ public sealed class CstRootNode : CstContainerNode
 
         try
         {
-            root = AstParser.ParseToCst(text, options ?? ParseOptions.Default);
+            root = CstParser.Parse(text, options ?? ParseOptions.Default);
             error = null;
             return true;
         }

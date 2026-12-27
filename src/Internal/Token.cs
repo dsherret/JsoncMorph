@@ -34,31 +34,4 @@ internal readonly struct Token
     public string? StringValue { get; }
 
     public bool BoolValue { get; }
-
-    public string? AsLoosePropertyName() => Kind switch
-    {
-        TokenKind.Word or TokenKind.Number => StringValue,
-        TokenKind.Boolean => BoolValue ? "true" : "false",
-        TokenKind.Null => "null",
-        _ => null,
-    };
-
-    public bool IsValueStart() => Kind is
-        TokenKind.OpenBrace or
-        TokenKind.OpenBracket or
-        TokenKind.String or
-        TokenKind.Boolean or
-        TokenKind.Number or
-        TokenKind.Null;
-
-    public char PunctuationChar() => Kind switch
-    {
-        TokenKind.OpenBrace => '{',
-        TokenKind.CloseBrace => '}',
-        TokenKind.OpenBracket => '[',
-        TokenKind.CloseBracket => ']',
-        TokenKind.Comma => ',',
-        TokenKind.Colon => ':',
-        _ => throw new InvalidOperationException($"Token kind {Kind} is not punctuation."),
-    };
 }

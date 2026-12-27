@@ -560,8 +560,8 @@ internal static class CstMutationHelpers
             {
                 var hasBom = root._children.Count > 0 &&
                     root._children[0] is CstWhitespace firstWs &&
-                    firstWs.Value.Length > 0 &&
-                    firstWs.Value[0] == '\uFEFF';
+                    firstWs.Length > 0 &&
+                    firstWs.FirstChar == '\uFEFF';
                 root.ClearChildren();
                 if (hasBom)
                 {
@@ -1406,9 +1406,9 @@ internal static class CstMutationHelpers
                 break;
             }
 
-            if (preserveRootBom && prev is CstWhitespace ws && ws.ChildIndex == 0 && ws.Value.Length > 0 && ws.Value[0] == '\uFEFF')
+            if (preserveRootBom && prev is CstWhitespace ws && ws.ChildIndex == 0 && ws.Length > 0 && ws.FirstChar == '\uFEFF')
             {
-                if (ws.Value.Length > 1)
+                if (ws.Length > 1)
                 {
                     ws.SetValue("\uFEFF");
                 }

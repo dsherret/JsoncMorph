@@ -522,6 +522,135 @@ internal sealed class Scanner
         throw JsoncParseException.Create(text, new TextSpan(tokenStart, end), kind);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ValidateMissingObjectComma(
+        string text,
+        int afterValueEnd,
+        int nextTokenStart,
+        ParseOptions options,
+        ref NegNumLookaheadCache negNumCache)
+    {
+        // scan the next token first so lexical errors surface before ExpectedComma
+        var kind = ScanTokenKindForValidation(text, nextTokenStart, options, ref negNumCache, out _);
+        if (kind is TokenKind.String or TokenKind.Word or TokenKind.Number or TokenKind.Boolean or TokenKind.Null)
+        {
+            ThrowSpanError(text, afterValueEnd, afterValueEnd, JsoncParseErrorKind.ExpectedComma);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ValidateMissingArrayComma(
+        string text,
+        int afterValueEnd,
+        int nextTokenStart,
+        ParseOptions options,
+        ref NegNumLookaheadCache negNumCache)
+    {
+        var kind = ScanTokenKindForValidation(text, nextTokenStart, options, ref negNumCache, out _);
+        if (kind is TokenKind.OpenBrace or TokenKind.OpenBracket or TokenKind.String or TokenKind.Boolean or TokenKind.Number or TokenKind.Null)
+        {
+            ThrowSpanError(text, afterValueEnd, afterValueEnd, JsoncParseErrorKind.ExpectedComma);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ThrowExpectedColonError(
+        string text,
+        int i,
+        ParseOptions options,
+        ref NegNumLookaheadCache negNumCache)
+    {
+        if (i >= text.Length)
+        {
+            ThrowSpanError(text, text.Length, text.Length, JsoncParseErrorKind.ExpectedColonAfterObjectKey);
+        }
+
+        ScanTokenKindForValidation(text, i, options, ref negNumCache, out var end);
+        ThrowSpanError(text, i, end, JsoncParseErrorKind.ExpectedColonAfterObjectKey);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ThrowUnexpectedValueToken(
+        string text,
+        int i,
+        ParseOptions options,
+        ref NegNumLookaheadCache negNumCache)
+    {
+        var kind = ScanTokenKindForValidation(text, i, options, ref negNumCache, out var end);
+        var errorKind = kind switch
+        {
+            TokenKind.CloseBracket => JsoncParseErrorKind.UnexpectedCloseBracket,
+            TokenKind.CloseBrace => JsoncParseErrorKind.UnexpectedCloseBrace,
+            TokenKind.Comma => JsoncParseErrorKind.UnexpectedComma,
+            TokenKind.Colon => JsoncParseErrorKind.UnexpectedColon,
+            TokenKind.Word => JsoncParseErrorKind.UnexpectedWord,
+            _ => JsoncParseErrorKind.UnexpectedToken,
+        };
+        ThrowSpanError(text, i, end, errorKind);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ThrowMultipleRootValues(
+        string text,
+        int i,
+        ParseOptions options,
+        ref NegNumLookaheadCache negNumCache)
+    {
+        ScanTokenKindForValidation(text, i, options, ref negNumCache, out var end);
+        ThrowSpanError(text, i, end, JsoncParseErrorKind.MultipleRootJsonValues);
+    }
+
+    private static TokenKind ScanTokenKindForValidation(
+        string text,
+        int start,
+        ParseOptions options,
+        ref NegNumLookaheadCache negNumCache,
+        out int end)
+    {
+        var len = text.Length;
+        var c = text[start];
+        switch (c)
+        {
+            case '{': end = start + 1; return TokenKind.OpenBrace;
+            case '}': end = start + 1; return TokenKind.CloseBrace;
+            case '[': end = start + 1; return TokenKind.OpenBracket;
+            case ']': end = start + 1; return TokenKind.CloseBracket;
+            case ',': end = start + 1; return TokenKind.Comma;
+            case ':': end = start + 1; return TokenKind.Colon;
+            case '"':
+                end = StringCodec.ScanStringEnd(text, start, options.AllowExtendedStringEscapes, out _);
+                return TokenKind.String;
+            case '\'':
+                if (!options.AllowSingleQuotedStrings)
+                {
+                    ThrowSpanError(text, start, start + 1, JsoncParseErrorKind.SingleQuotedStringsNotAllowed);
+                }
+                end = StringCodec.ScanStringEnd(text, start, options.AllowExtendedStringEscapes, out _);
+                return TokenKind.String;
+            case '-':
+            case '+':
+            case >= '0' and <= '9':
+                end = ScanNumberEnd(text, start, options.AllowUnaryPlusNumbers, options.AllowHexadecimalNumbers, options.AllowBareDecimalPointNumbers, options.AllowNonFiniteNumbers, ref negNumCache);
+                return TokenKind.Number;
+            case '.' when start + 1 < len && IsAsciiDigit(text[start + 1]):
+                end = ScanNumberEnd(text, start, options.AllowUnaryPlusNumbers, options.AllowHexadecimalNumbers, options.AllowBareDecimalPointNumbers, options.AllowNonFiniteNumbers, ref negNumCache);
+                return TokenKind.Number;
+            case 'I' when options.AllowNonFiniteNumbers && TryMatchKeyword(text, start, "Infinity", options.AllowNonFiniteNumbers, ref negNumCache, out end):
+                return TokenKind.Number;
+            case 'N' when options.AllowNonFiniteNumbers && TryMatchKeyword(text, start, "NaN", options.AllowNonFiniteNumbers, ref negNumCache, out end):
+                return TokenKind.Number;
+            case 't' when TryMatchKeyword(text, start, "true", options.AllowNonFiniteNumbers, ref negNumCache, out end):
+                return TokenKind.Boolean;
+            case 'f' when TryMatchKeyword(text, start, "false", options.AllowNonFiniteNumbers, ref negNumCache, out end):
+                return TokenKind.Boolean;
+            case 'n' when TryMatchKeyword(text, start, "null", options.AllowNonFiniteNumbers, ref negNumCache, out end):
+                return TokenKind.Null;
+            default:
+                end = ScanWordEnd(text, start);
+                return TokenKind.Word;
+        }
+    }
+
     private Token? ScanNext()
     {
         var text = _text;
