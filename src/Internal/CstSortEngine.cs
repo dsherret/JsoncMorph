@@ -10,13 +10,15 @@ internal readonly struct SliceRange
 
     public int Start { get; }
     public int End { get; }
+    public bool IsEmpty => Start >= End;
 }
 
 internal struct SortableGroup
 {
     public int Index;
     public bool StartsGroup;
-    public SliceRange Leading;
+    public SliceRange LeadingFullLine;
+    public SliceRange LeadingInline;
     public CstNode Element;
     public SliceRange Trailing;
     public int? Comma;
@@ -24,14 +26,16 @@ internal struct SortableGroup
 
 internal readonly struct Separator
 {
-    public Separator(SliceRange before, SliceRange indent)
+    public Separator(SliceRange before, SliceRange indent, bool isMultiline)
     {
         Before = before;
         Indent = indent;
+        IsMultiline = isMultiline;
     }
 
     public SliceRange Before { get; }
     public SliceRange Indent { get; }
+    public bool IsMultiline { get; }
 }
 
 internal static class CstSortEngine
@@ -45,12 +49,12 @@ internal static class CstSortEngine
         bool withinGroups,
         Action<List<SortableGroup>> sortChunk)
     {
-        var children = container.Children;
         if (!CstMutationHelpers.HasDelimiters(container))
         {
             return;
         }
 
+        var children = container.Children;
         var regionLen = children.Count - 2;
         var region = new CstNode[regionLen];
         for (var i = 0; i < regionLen; i++)
@@ -77,8 +81,14 @@ internal static class CstSortEngine
             }
 
             var run = new SliceRange(runStart, index);
-            var startsGroup = CstMutationHelpers.HasBlankLine(EnumerateRange(region, run));
-            var (separator, leading) = SplitSeparator(region, run, region[index], startsGroup, withinGroups, headerRule);
+            var startsGroup = HasBlankLine(region, run);
+            var (separator, leadingFullLine, leadingInline) = SplitSeparator(
+                region,
+                run,
+                region[index],
+                startsGroup,
+                withinGroups,
+                headerRule);
             separators.Add(separator);
 
             var trailingEnd = FindTrailingRunEnd(region, index + 1);
@@ -97,7 +107,8 @@ internal static class CstSortEngine
             {
                 Index = groups.Count,
                 StartsGroup = startsGroup,
-                Leading = leading,
+                LeadingFullLine = leadingFullLine,
+                LeadingInline = leadingInline,
                 Element = region[index],
                 Trailing = trailing,
                 Comma = comma,
@@ -163,11 +174,12 @@ internal static class CstSortEngine
 
         // drop any blank line that would land directly under the opening token
         var first = groups[0];
-        first.Leading = new SliceRange(
-            first.Leading.Start + LeadingBlankLineLen(region, first.Leading),
-            first.Leading.End);
+        first.LeadingFullLine = new SliceRange(
+            first.LeadingFullLine.Start + LeadingBlankLineLen(region, first.LeadingFullLine),
+            first.LeadingFullLine.End);
         groups[0] = first;
 
+        var newlineKind = container.RootNode?.NewlineKind() ?? CstNewlineKind.LineFeed;
         var lastIndex = groups.Count - 1;
         var newChildren = new List<CstNode>(children.Count);
         newChildren.Add(children[0]);
@@ -175,9 +187,24 @@ internal static class CstSortEngine
         {
             var sep = separators[pos];
             var grp = groups[pos];
-            AddRange(newChildren, region, sep.Before);
-            AddRange(newChildren, region, grp.Leading);
-            AddRange(newChildren, region, sep.Indent);
+            if (!grp.LeadingFullLine.IsEmpty && !sep.IsMultiline)
+            {
+                // a full-line leading comment landing in an inline slot breaks onto a new line with copied indentation
+                var breakKind = newlineKind == CstNewlineKind.CarriageReturn &&
+                    region[grp.LeadingFullLine.Start] is CstNewline { Kind: CstNewlineKind.LineFeed }
+                    ? CstNewlineKind.LineFeed
+                    : newlineKind;
+                newChildren.Add(new CstNewline(breakKind));
+                AddRange(newChildren, region, grp.LeadingFullLine);
+                AddClonedWhitespaceRange(newChildren, region, separators[grp.Index].Indent);
+            }
+            else
+            {
+                AddRange(newChildren, region, sep.Before);
+                AddRange(newChildren, region, grp.LeadingFullLine);
+                AddRange(newChildren, region, sep.Indent);
+            }
+            AddRange(newChildren, region, grp.LeadingInline);
             newChildren.Add(grp.Element);
             var wantsComma = pos < lastIndex || endsWithComma;
             PushTrailing(newChildren, region, grp.Trailing, grp.Comma, wantsComma);
@@ -185,8 +212,7 @@ internal static class CstSortEngine
         AddRange(newChildren, region, tail);
         newChildren.Add(children[children.Count - 1]);
 
-        var newlineKind = container.RootNode?.NewlineKind() ?? CstNewlineKind.LineFeed;
-        RestoreLineCommentLineEnds(newChildren, newlineKind);
+        newChildren = RestoreLineCommentLineEnds(newChildren, newlineKind);
         container.RawSetChildren(newChildren);
     }
 
@@ -338,6 +364,118 @@ internal static class CstSortEngine
 
     private static bool IsSortableElement(CstNode node) => !node.IsTrivia && !node.IsToken;
 
+    private static bool HasBlankLine(CstNode[] region, SliceRange range)
+    {
+        var endedALine = false;
+        for (var i = range.Start; i < range.End; i++)
+        {
+            var node = region[i];
+            if (node.IsNewline)
+            {
+                if (endedALine)
+                {
+                    return true;
+                }
+                endedALine = true;
+            }
+            else if (!node.IsWhitespace)
+            {
+                endedALine = false;
+            }
+        }
+
+        return false;
+    }
+
+    private static int LastBlankLineEnd(CstNode[] region, SliceRange fullLine)
+    {
+        // fullLine begins immediately after the first newline in run
+        var endedALine = true;
+        var lastBlankEnd = fullLine.Start;
+        for (var i = fullLine.Start; i < fullLine.End; i++)
+        {
+            var node = region[i];
+            if (node.IsNewline)
+            {
+                if (endedALine)
+                {
+                    lastBlankEnd = i + 1;
+                }
+                endedALine = true;
+            }
+            else if (!node.IsWhitespace)
+            {
+                endedALine = false;
+            }
+        }
+
+        return lastBlankEnd - fullLine.Start;
+    }
+
+    private static (Separator, SliceRange LeadingFullLine, SliceRange LeadingInline) SplitSeparator(
+        CstNode[] region,
+        SliceRange run,
+        CstNode element,
+        bool startsGroup,
+        bool withinGroups,
+        Func<CstNode, IReadOnlyList<CstComment>, int>? headerRule)
+    {
+        var firstNewline = -1;
+        var lastNewline = -1;
+        for (var i = run.Start; i < run.End; i++)
+        {
+            if (region[i].IsNewline)
+            {
+                if (firstNewline < 0)
+                {
+                    firstNewline = i;
+                }
+                lastNewline = i;
+            }
+        }
+
+        if (firstNewline < 0)
+        {
+            var beforeEnd = run.Start;
+            while (beforeEnd < run.End && region[beforeEnd].IsWhitespace)
+            {
+                beforeEnd++;
+            }
+            return (
+                new Separator(
+                    new SliceRange(run.Start, beforeEnd),
+                    new SliceRange(run.End, run.End),
+                    isMultiline: false),
+                new SliceRange(run.End, run.End),
+                new SliceRange(beforeEnd, run.End));
+        }
+
+        var afterFirstNewline = firstNewline + 1;
+        var indentStart = lastNewline + 1;
+        var indentEnd = indentStart;
+        while (indentEnd < run.End && region[indentEnd].IsWhitespace)
+        {
+            indentEnd++;
+        }
+
+        var fullLineRange = new SliceRange(afterFirstNewline, indentStart);
+        var pinBlankLines = startsGroup && withinGroups;
+        var headerLen = headerRule is not null
+            ? ComputeHeaderLen(region, fullLineRange, element, headerRule, pinBlankLines)
+            : pinBlankLines
+                ? fullLineRange.End - fullLineRange.Start
+                : 0;
+
+        var leadingStart = afterFirstNewline + headerLen;
+        return (
+            new Separator(
+                new SliceRange(run.Start, leadingStart),
+                new SliceRange(indentStart, indentEnd),
+                isMultiline: true),
+            new SliceRange(leadingStart, indentStart),
+            new SliceRange(indentEnd, run.End));
+    }
+
     private static int LeadingBlankLineLen(CstNode[] region, SliceRange range)
     {
         var len = 0;
@@ -362,93 +500,55 @@ internal static class CstSortEngine
         return len;
     }
 
-    private static (Separator, SliceRange) SplitSeparator(
-        CstNode[] region,
-        SliceRange run,
-        CstNode element,
-        bool startsGroup,
-        bool withinGroups,
-        Func<CstNode, IReadOnlyList<CstComment>, int>? headerRule)
-    {
-        var newlineOffset = -1;
-        for (var i = run.Start; i < run.End; i++)
-        {
-            if (region[i].IsNewline)
-            {
-                newlineOffset = i - run.Start;
-                break;
-            }
-        }
-
-        if (newlineOffset < 0)
-        {
-            var beforeLen = 0;
-            while (run.Start + beforeLen < run.End && region[run.Start + beforeLen].IsWhitespace)
-            {
-                beforeLen++;
-            }
-            return (
-                new Separator(
-                    new SliceRange(run.Start, run.Start + beforeLen),
-                    new SliceRange(run.End, run.End)),
-                new SliceRange(run.Start + beforeLen, run.End));
-        }
-
-        var afterNewline = run.Start + newlineOffset + 1;
-        var indentStart = run.End;
-        while (indentStart > afterNewline && region[indentStart - 1].IsWhitespace)
-        {
-            indentStart--;
-        }
-
-        var leadingRange = new SliceRange(afterNewline, indentStart);
-        var headerLen = startsGroup && withinGroups
-            ? leadingRange.End - leadingRange.Start
-            : ComputeHeaderLen(region, leadingRange, element, headerRule);
-
-        var leadingStart = afterNewline + headerLen;
-        return (
-            new Separator(
-                new SliceRange(run.Start, leadingStart),
-                new SliceRange(indentStart, run.End)),
-            new SliceRange(leadingStart, indentStart));
-    }
-
     private static int ComputeHeaderLen(
         CstNode[] region,
-        SliceRange leading,
+        SliceRange fullLine,
         CstNode element,
-        Func<CstNode, IReadOnlyList<CstComment>, int>? headerRule)
+        Func<CstNode, IReadOnlyList<CstComment>, int> headerRule,
+        bool pinBlankLines)
     {
-        if (headerRule is null)
+        if (fullLine.IsEmpty)
         {
             return 0;
         }
 
-        var comments = new List<CstComment>();
-        for (var i = leading.Start; i < leading.End; i++)
+        // in WithinGroups mode, everything up through the last group-separating blank line stays pinned
+        var minPinned = pinBlankLines ? LastBlankLineEnd(region, fullLine) : 0;
+        var ruleSlice = new SliceRange(fullLine.Start + minPinned, fullLine.End);
+        if (ruleSlice.IsEmpty)
+        {
+            return minPinned;
+        }
+
+        List<CstComment>? comments = null;
+        for (var i = ruleSlice.Start; i < ruleSlice.End; i++)
         {
             if (region[i] is CstComment comment)
             {
+                comments ??= new List<CstComment>();
                 comments.Add(comment);
             }
+        }
+
+        if (comments is null)
+        {
+            return minPinned;
         }
 
         var pinned = headerRule(element, comments);
         if (pinned >= comments.Count)
         {
-            return leading.End - leading.Start;
+            return fullLine.End - fullLine.Start;
         }
 
-        var blankLines = LeadingBlankLineLen(region, leading);
         if (pinned <= 0)
         {
-            return blankLines;
+            return minPinned;
         }
 
         var commentCount = 0;
-        var firstTravelling = leading.End;
-        for (var i = leading.Start; i < leading.End; i++)
+        var firstTravelling = ruleSlice.End;
+        for (var i = ruleSlice.Start; i < ruleSlice.End; i++)
         {
             if (region[i].IsComment)
             {
@@ -462,12 +562,14 @@ internal static class CstSortEngine
         }
 
         var split = firstTravelling;
-        while (split > leading.Start && !region[split - 1].IsNewline)
+        while (split > ruleSlice.Start && !region[split - 1].IsNewline)
         {
             split--;
         }
 
-        return Math.Max(split - leading.Start, blankLines);
+        var blankLines = LeadingBlankLineLen(region, ruleSlice);
+        var splitOffset = split - ruleSlice.Start;
+        return splitOffset <= blankLines ? minPinned : minPinned + splitOffset;
     }
 
     private static int FindTrailingRunEnd(CstNode[] region, int start)
@@ -486,38 +588,34 @@ internal static class CstSortEngine
             }
         }
 
-        if (RestOfLineIsTrivia(region, end))
+        var committedEnd = end;
+        var pendingEnd = end;
+        for (var i = end; i < region.Length; i++)
         {
-            for (var i = end; i < region.Length; i++)
+            var node = region[i];
+            if (node.IsNewline)
             {
-                if (region[i].IsNewline)
+                return pendingEnd;
+            }
+
+            if (node is CstComment comment)
+            {
+                if (comment.IsMultiline)
                 {
-                    break;
+                    // comments before a multiline block comment are separated from later lines
+                    committedEnd = pendingEnd;
                 }
-                if (region[i].IsComment)
-                {
-                    end = i + 1;
-                }
+                pendingEnd = i + 1;
+                continue;
+            }
+
+            if (!node.IsWhitespace)
+            {
+                return committedEnd;
             }
         }
 
-        return end;
-    }
-
-    private static bool RestOfLineIsTrivia(CstNode[] region, int start)
-    {
-        for (var i = start; i < region.Length; i++)
-        {
-            if (region[i].IsNewline)
-            {
-                return true;
-            }
-            if (!region[i].IsWhitespace && !region[i].IsComment)
-            {
-                return false;
-            }
-        }
-        return true;
+        return pendingEnd;
     }
 
     private static void PushTrailing(
@@ -530,11 +628,37 @@ internal static class CstSortEngine
         if (comma.HasValue && !wantsComma)
         {
             var commaIdx = comma.Value;
-            var end = commaIdx > trailing.Start && region[commaIdx - 1].IsWhitespace
-                ? commaIdx - 1
-                : commaIdx;
-            AddRange(output, region, new SliceRange(trailing.Start, end));
-            AddRange(output, region, new SliceRange(commaIdx + 1, trailing.End));
+            var wsBeforeComma = commaIdx;
+            while (wsBeforeComma > trailing.Start && region[wsBeforeComma - 1].IsWhitespace)
+            {
+                wsBeforeComma--;
+            }
+
+            var isLineLeadingComma = wsBeforeComma > trailing.Start && region[wsBeforeComma - 1].IsNewline;
+            if (isLineLeadingComma)
+            {
+                if (commaIdx + 1 == trailing.End)
+                {
+                    // drop the newline, indent, and comma when the comma was alone on its line
+                    AddRange(output, region, new SliceRange(trailing.Start, wsBeforeComma - 1));
+                }
+                else
+                {
+                    // keep the newline and indent when a comment follows the dropped comma on that line
+                    var afterComma = commaIdx + 1;
+                    while (afterComma < trailing.End && region[afterComma].IsWhitespace)
+                    {
+                        afterComma++;
+                    }
+                    AddRange(output, region, new SliceRange(trailing.Start, commaIdx));
+                    AddRange(output, region, new SliceRange(afterComma, trailing.End));
+                }
+            }
+            else
+            {
+                AddRange(output, region, new SliceRange(trailing.Start, wsBeforeComma));
+                AddRange(output, region, new SliceRange(commaIdx + 1, trailing.End));
+            }
         }
         else if (!comma.HasValue && wantsComma)
         {
@@ -547,24 +671,52 @@ internal static class CstSortEngine
         }
     }
 
-    private static void RestoreLineCommentLineEnds(List<CstNode> children, CstNewlineKind newlineKind)
+    private static List<CstNode> RestoreLineCommentLineEnds(List<CstNode> children, CstNewlineKind newlineKind)
     {
+        List<CstNode>? rebuilt = null;
         for (var i = 0; i < children.Count; i++)
         {
-            if (children[i] is CstComment { IsLineComment: true })
+            var node = children[i];
+            if (node is CstComment { IsLineComment: true })
             {
-                var nextIdx = i + 1;
-                while (nextIdx < children.Count && children[nextIdx].IsWhitespace)
+                var nextNonWs = i + 1;
+                while (nextNonWs < children.Count && children[nextNonWs].IsWhitespace)
                 {
-                    nextIdx++;
+                    nextNonWs++;
                 }
 
-                if (nextIdx < children.Count && !children[nextIdx].IsNewline)
+                if (nextNonWs < children.Count && !children[nextNonWs].IsNewline)
                 {
-                    children.Insert(i + 1, new CstNewline(newlineKind));
+                    rebuilt ??= CopyPrefix(children, i);
+                    rebuilt.Add(node);
+                    rebuilt.Add(new CstNewline(newlineKind));
+                    continue;
+                }
+
+                if (nextNonWs > i + 1)
+                {
+                    // drop horizontal whitespace between a line comment and its line break so reparsing preserves comment text
+                    rebuilt ??= CopyPrefix(children, i);
+                    rebuilt.Add(node);
+                    i = nextNonWs - 1;
+                    continue;
                 }
             }
+
+            rebuilt?.Add(node);
         }
+
+        return rebuilt ?? children;
+    }
+
+    private static List<CstNode> CopyPrefix(List<CstNode> source, int count)
+    {
+        var copy = new List<CstNode>(source.Count + 4);
+        for (var i = 0; i < count; i++)
+        {
+            copy.Add(source[i]);
+        }
+        return copy;
     }
 
     private static void AddRange(List<CstNode> output, CstNode[] region, SliceRange range)
@@ -575,11 +727,14 @@ internal static class CstSortEngine
         }
     }
 
-    private static IEnumerable<CstNode> EnumerateRange(CstNode[] region, SliceRange range)
+    private static void AddClonedWhitespaceRange(List<CstNode> output, CstNode[] region, SliceRange range)
     {
         for (var i = range.Start; i < range.End; i++)
         {
-            yield return region[i];
+            if (region[i] is CstWhitespace ws && ws.Value.Length > 0)
+            {
+                output.Add(new CstWhitespace(ws.Value));
+            }
         }
     }
 }
