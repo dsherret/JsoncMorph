@@ -12,6 +12,11 @@ internal static class NumberCodec
 
     public static int ParseInt32(string raw)
     {
+        if (TryParseFastDecimalInt32(raw, out var fast))
+        {
+            return fast;
+        }
+
         ValidateNotDoubleSigned(raw);
         if (TryExtractHex(raw, out var isNegative, out var hexStart))
         {
@@ -42,6 +47,11 @@ internal static class NumberCodec
 
     public static long ParseInt64(string raw)
     {
+        if (TryParseFastDecimalInt64(raw, out var fast))
+        {
+            return fast;
+        }
+
         ValidateNotDoubleSigned(raw);
         if (TryExtractHex(raw, out var isNegative, out var hexStart))
         {
@@ -178,6 +188,114 @@ internal static class NumberCodec
         }
 
         return NormalizeDecimal(raw);
+    }
+
+    // assumes the slice was already validated as a number literal by Scanner.ScanNumberEnd
+    public static bool IsAlreadyStrictJsonNumber(string text, int start, int length)
+    {
+        if (length == 0)
+        {
+            return false;
+        }
+
+        var first = text[start];
+        if (first is '+' or '.' or 'I' or 'N')
+        {
+            return false;
+        }
+
+        var i = first == '-' ? start + 1 : start;
+        var end = start + length;
+        if (i >= end)
+        {
+            return false;
+        }
+
+        var d0 = text[i];
+        if (d0 is '.' or 'I' or 'N' or '+' or '-')
+        {
+            return false;
+        }
+
+        if (d0 == '0' && i + 1 < end && (text[i + 1] == 'x' || text[i + 1] == 'X'))
+        {
+            return false;
+        }
+
+        // check for trailing bare decimal point (e.g. 5. or 5.e3)
+        for (var j = i; j < end; j++)
+        {
+            if (text[j] == '.')
+            {
+                return j + 1 < end && (uint)(text[j + 1] - '0') <= 9u;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryParseFastDecimalInt32(string raw, out int value)
+    {
+        value = 0;
+        var len = raw.Length;
+        if (len == 0 || len > 10)
+        {
+            return false;
+        }
+
+        var isNegative = raw[0] == '-';
+        var start = isNegative ? 1 : 0;
+        var digitCount = len - start;
+        if (digitCount == 0 || digitCount > 9)
+        {
+            return false;
+        }
+
+        var acc = 0;
+        for (var i = start; i < len; i++)
+        {
+            var d = (uint)(raw[i] - '0');
+            if (d > 9u)
+            {
+                return false;
+            }
+            acc = (acc * 10) + (int)d;
+        }
+
+        value = isNegative ? -acc : acc;
+        return true;
+    }
+
+    private static bool TryParseFastDecimalInt64(string raw, out long value)
+    {
+        value = 0;
+        var len = raw.Length;
+        if (len == 0 || len > 19)
+        {
+            return false;
+        }
+
+        var isNegative = raw[0] == '-';
+        var start = isNegative ? 1 : 0;
+        var digitCount = len - start;
+        if (digitCount == 0 || digitCount > 18)
+        {
+            return false;
+        }
+
+        long acc = 0;
+        for (var i = start; i < len; i++)
+        {
+            var d = (uint)(raw[i] - '0');
+            if (d > 9u)
+            {
+                return false;
+            }
+            acc = (acc * 10) + d;
+        }
+
+        value = isNegative ? -acc : acc;
+        return true;
     }
 
     private static void ValidateNotDoubleSigned(string raw)

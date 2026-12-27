@@ -56,6 +56,26 @@ public sealed class JsoncValue
     /// </summary>
     public static JsoncValue Null { get; } = new(JsoncValueKind.Null);
 
+    internal static JsoncValue True { get; } = new(JsoncValueKind.Boolean, boolValue: true);
+
+    internal static JsoncValue False { get; } = new(JsoncValueKind.Boolean, boolValue: false);
+
+    internal static JsoncValue EmptyArray { get; } = new(JsoncValueKind.Array, arrayItems: Array.Empty<JsoncValue>());
+
+    internal static JsoncValue EmptyObject { get; } = new(JsoncValueKind.Object, objectProperties: Array.Empty<KeyValuePair<string, JsoncValue>>());
+
+    internal static JsoncValue CreateString(string value) =>
+        new(JsoncValueKind.String, textValue: value);
+
+    internal static JsoncValue CreateNumberUnchecked(string rawNumber) =>
+        new(JsoncValueKind.Number, textValue: rawNumber);
+
+    internal static JsoncValue CreateArrayFromOwned(JsoncValue[] items) =>
+        items.Length == 0 ? EmptyArray : new JsoncValue(JsoncValueKind.Array, arrayItems: items);
+
+    internal static JsoncValue CreateObjectFromOwned(KeyValuePair<string, JsoncValue>[] properties) =>
+        properties.Length == 0 ? EmptyObject : new JsoncValue(JsoncValueKind.Object, objectProperties: properties);
+
     /// <summary>
     /// The kind of JSON value represented by this instance.
     /// </summary>
@@ -231,11 +251,11 @@ public sealed class JsoncValue
 
     /// <summary>Implicitly converts a <see cref="bool"/> to a <see cref="JsoncValue"/>.</summary>
     public static implicit operator JsoncValue(bool value) =>
-        new(JsoncValueKind.Boolean, boolValue: value);
+        value ? True : False;
 
     /// <summary>Implicitly converts a nullable <see cref="bool"/> to a <see cref="JsoncValue"/>.</summary>
     public static implicit operator JsoncValue(bool? value) =>
-        value.HasValue ? new JsoncValue(JsoncValueKind.Boolean, boolValue: value.Value) : Null;
+        value.HasValue ? (value.Value ? True : False) : Null;
 
     /// <summary>Implicitly converts an <see cref="int"/> to a <see cref="JsoncValue"/>.</summary>
     public static implicit operator JsoncValue(int value) =>
