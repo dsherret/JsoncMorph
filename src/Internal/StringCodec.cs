@@ -22,15 +22,22 @@ internal static class StringCodec
         string text,
         int startIndex,
         bool allowExtendedEscapes,
+        out int endIndex) =>
+        DecodeString(text, startIndex, text.Length, allowExtendedEscapes, out endIndex);
+
+    public static string DecodeString(
+        string text,
+        int startIndex,
+        int endLimit,
+        bool allowExtendedEscapes,
         out int endIndex)
     {
         var quote = text[startIndex];
         var isDoubleQuote = quote == '"';
         var stopTable = isDoubleQuote ? DoubleQuoteStopTable : SingleQuoteStopTable;
         var contentStart = startIndex + 1;
-        var len = text.Length;
 
-        for (var i = contentStart; i < len; i++)
+        for (var i = contentStart; i < endLimit; i++)
         {
             var c = text[i];
             if (c < 128 && stopTable[c] != 0)
@@ -43,15 +50,15 @@ internal static class StringCodec
 
                 if (c == '\\')
                 {
-                    return DecodeEscapedString(text, startIndex, i, quote, isDoubleQuote, allowExtendedEscapes, out endIndex);
+                    return DecodeEscapedString(text, startIndex, i, endLimit, quote, isDoubleQuote, allowExtendedEscapes, out endIndex);
                 }
 
                 ThrowUnescapedControlChar(text, i);
             }
         }
 
-        ThrowUnterminatedString(text, startIndex);
-        endIndex = len;
+        ThrowUnterminatedString(text, startIndex, endLimit);
+        endIndex = endLimit;
         return string.Empty;
     }
 
@@ -90,28 +97,35 @@ internal static class StringCodec
         return len;
     }
 
-    public static string DecodeRawString(string rawValue)
+    public static string DecodeRawString(string rawValue) =>
+        DecodeRawSlice(rawValue, 0, rawValue.Length);
+
+    public static string DecodeRawSlice(string source, int start, int length)
     {
-        if (rawValue.Length < 2 || (rawValue[0] != '"' && rawValue[0] != '\''))
+        var endLimit = start + length;
+        if (length < 2 || (source[start] != '"' && source[start] != '\''))
         {
-            ThrowUnterminatedString(rawValue, 0);
+            ThrowUnterminatedString(source, start, endLimit);
         }
 
         // the scanner already validated this text, or the caller set it raw, so decode leniently
-        var decoded = DecodeString(rawValue, 0, allowExtendedEscapes: true, out var endIndex);
-        if (endIndex != rawValue.Length)
+        var decoded = DecodeString(source, start, endLimit, allowExtendedEscapes: true, out var endIndex);
+        if (endIndex != endLimit)
         {
-            ThrowTrailingTextInRawString(rawValue, endIndex);
+            ThrowTrailingTextInRawString(source, endIndex, endLimit);
         }
 
         return decoded;
     }
 
-    public static bool TryDecodeRawString(string rawValue, out string? decoded)
+    public static bool TryDecodeRawString(string rawValue, out string? decoded) =>
+        TryDecodeRawSlice(rawValue, 0, rawValue.Length, out decoded);
+
+    public static bool TryDecodeRawSlice(string source, int start, int length, out string? decoded)
     {
         try
         {
-            decoded = DecodeRawString(rawValue);
+            decoded = DecodeRawSlice(source, start, length);
             return true;
         }
         catch (JsoncParseException)
@@ -159,6 +173,34 @@ internal static class StringCodec
             AppendEscapedBody(sb, value, firstEscape, quoteChar);
         }
         sb.Append(quoteChar);
+    }
+
+    public static bool IsAlreadyEncodedDoubleQuotedString(string source, int start, int length)
+    {
+        if (length < 2 || source[start] != '"' || source[start + length - 1] != '"')
+        {
+            return false;
+        }
+
+        var table = DoubleQuoteEscapeTable;
+        var end = start + length - 1;
+        for (var i = start + 1; i < end; i++)
+        {
+            var ch = source[i];
+            if (ch < 128)
+            {
+                if (table[ch] != 0)
+                {
+                    return false;
+                }
+            }
+            else if (ch <= 0x9F)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static int FindFirstCharNeedingEscape(string value, char quoteChar)
@@ -261,18 +303,18 @@ internal static class StringCodec
         string text,
         int tokenStart,
         int firstBackslash,
+        int endLimit,
         char quote,
         bool isDoubleQuote,
         bool allowExtendedEscapes,
         out int endIndex)
     {
         var stopTable = isDoubleQuote ? DoubleQuoteStopTable : SingleQuoteStopTable;
-        var len = text.Length;
         var sb = new StringBuilder(Math.Max(16, firstBackslash - tokenStart));
         var segmentStart = tokenStart + 1;
         var i = firstBackslash;
 
-        while (i < len)
+        while (i < endLimit)
         {
             var c = text[i];
             if (c >= 128 || stopTable[c] == 0)
@@ -301,13 +343,13 @@ internal static class StringCodec
                 }
 
                 i++;
-                if (i >= len)
+                if (i >= endLimit)
                 {
                     break;
                 }
 
                 var escaped = text[i];
-                if (allowExtendedEscapes && TryDecodeExtendedEscape(text, ref i, escaped, escapeStart, quote, sb))
+                if (allowExtendedEscapes && TryDecodeExtendedEscape(text, ref i, endLimit, escaped, escapeStart, quote, sb))
                 {
                     i++;
                     segmentStart = i;
@@ -319,7 +361,7 @@ internal static class StringCodec
                     case '"':
                         if (!isDoubleQuote)
                         {
-                            ThrowEscapeError(text, escapeStart, i, JsoncParseErrorKind.InvalidEscapeInSingleQuoteString);
+                            ThrowEscapeError(text, escapeStart, i, endLimit, JsoncParseErrorKind.InvalidEscapeInSingleQuoteString);
                         }
                         sb.Append('"');
                         i++;
@@ -327,7 +369,7 @@ internal static class StringCodec
                     case '\'':
                         if (isDoubleQuote)
                         {
-                            ThrowEscapeError(text, escapeStart, i, JsoncParseErrorKind.InvalidEscapeInDoubleQuoteString);
+                            ThrowEscapeError(text, escapeStart, i, endLimit, JsoncParseErrorKind.InvalidEscapeInDoubleQuoteString);
                         }
                         sb.Append('\'');
                         i++;
@@ -358,11 +400,11 @@ internal static class StringCodec
                         i++;
                         break;
                     case 'u':
-                        DecodeUnicodeEscape(text, ref i, escapeStart, quote, sb);
+                        DecodeUnicodeEscape(text, ref i, endLimit, escapeStart, quote, sb);
                         i++;
                         break;
                     default:
-                        ThrowEscapeError(text, escapeStart, i, JsoncParseErrorKind.InvalidEscape);
+                        ThrowEscapeError(text, escapeStart, i, endLimit, JsoncParseErrorKind.InvalidEscape);
                         break;
                 }
 
@@ -373,8 +415,8 @@ internal static class StringCodec
             ThrowUnescapedControlChar(text, i);
         }
 
-        ThrowUnterminatedString(text, tokenStart);
-        endIndex = len;
+        ThrowUnterminatedString(text, tokenStart, endLimit);
+        endIndex = endLimit;
         return string.Empty;
     }
 
@@ -469,6 +511,7 @@ internal static class StringCodec
     private static bool TryDecodeExtendedEscape(
         string text,
         ref int index,
+        int endLimit,
         char escaped,
         int escapeStart,
         char quote,
@@ -481,15 +524,15 @@ internal static class StringCodec
                 return true;
             case '0':
                 // \0 must not be followed by an ASCII digit, which would make it an octal escape
-                if (index + 1 < text.Length && IsAsciiDigit(text[index + 1]))
+                if (index + 1 < endLimit && IsAsciiDigit(text[index + 1]))
                 {
-                    ThrowEscapeError(text, escapeStart, index + 1, JsoncParseErrorKind.InvalidEscape);
+                    ThrowEscapeError(text, escapeStart, index + 1, endLimit, JsoncParseErrorKind.InvalidEscape);
                 }
                 sb.Append('\0');
                 return true;
             case 'x':
             {
-                var value = ReadTwoHexDigits(text, ref index, escapeStart, quote);
+                var value = ReadTwoHexDigits(text, ref index, endLimit, escapeStart, quote);
                 sb.Append((char)value);
                 return true;
             }
@@ -499,13 +542,13 @@ internal static class StringCodec
                 // line continuation emits nothing
                 return true;
             case '\r':
-                if (index + 1 < text.Length && text[index + 1] == '\n')
+                if (index + 1 < endLimit && text[index + 1] == '\n')
                 {
                     index++;
                 }
                 return true;
             case >= '1' and <= '9':
-                ThrowEscapeError(text, escapeStart, index, JsoncParseErrorKind.InvalidEscape);
+                ThrowEscapeError(text, escapeStart, index, endLimit, JsoncParseErrorKind.InvalidEscape);
                 return true;
             case '\\':
             case '/':
@@ -519,7 +562,7 @@ internal static class StringCodec
             default:
                 if (escaped < 0x20)
                 {
-                    ThrowEscapeError(text, escapeStart, index, JsoncParseErrorKind.InvalidEscape);
+                    ThrowEscapeError(text, escapeStart, index, endLimit, JsoncParseErrorKind.InvalidEscape);
                 }
                 sb.Append(escaped);
                 return true;
@@ -544,7 +587,7 @@ internal static class StringCodec
                 }
                 return true;
             case 'x':
-                ReadTwoHexDigits(text, ref index, escapeStart, quote);
+                ReadTwoHexDigits(text, ref index, text.Length, escapeStart, quote);
                 return true;
             case '\n':
             case '\u2028':
@@ -579,22 +622,22 @@ internal static class StringCodec
         }
     }
 
-    private static void DecodeUnicodeEscape(string text, ref int index, int escapeStart, char quote, StringBuilder sb)
+    private static void DecodeUnicodeEscape(string text, ref int index, int endLimit, int escapeStart, char quote, StringBuilder sb)
     {
         var hexStart = index + 1;
-        var hexValue = ReadFourHexDigits(text, ref index, escapeStart, quote);
+        var hexValue = ReadFourHexDigits(text, ref index, endLimit, escapeStart, quote);
         var firstEscapeEnd = index + 1;
 
         if (hexValue is >= 0xD800 and <= 0xDBFF)
         {
-            if (index + 2 >= text.Length || text[index + 1] != '\\' || text[index + 2] != 'u')
+            if (index + 2 >= endLimit || text[index + 1] != '\\' || text[index + 2] != 'u')
             {
                 ThrowUnicodeSurrogateError(text, escapeStart, firstEscapeEnd, hexStart, "unpaired high surrogate");
             }
 
             var secondEscapeStart = index + 1;
             index += 2;
-            var hexValue2 = ReadFourHexDigits(text, ref index, secondEscapeStart, quote);
+            var hexValue2 = ReadFourHexDigits(text, ref index, endLimit, secondEscapeStart, quote);
             if (hexValue2 is < 0xDC00 or > 0xDFFF)
             {
                 ThrowUnicodeSurrogateError(text, escapeStart, index + 1, hexStart, "high surrogate not followed by low surrogate");
@@ -615,20 +658,21 @@ internal static class StringCodec
 
     private static void ValidateUnicodeEscape(string text, ref int index, int escapeStart, char quote)
     {
+        var endLimit = text.Length;
         var hexStart = index + 1;
-        var hexValue = ReadFourHexDigits(text, ref index, escapeStart, quote);
+        var hexValue = ReadFourHexDigits(text, ref index, endLimit, escapeStart, quote);
         var firstEscapeEnd = index + 1;
 
         if (hexValue is >= 0xD800 and <= 0xDBFF)
         {
-            if (index + 2 >= text.Length || text[index + 1] != '\\' || text[index + 2] != 'u')
+            if (index + 2 >= endLimit || text[index + 1] != '\\' || text[index + 2] != 'u')
             {
                 ThrowUnicodeSurrogateError(text, escapeStart, firstEscapeEnd, hexStart, "unpaired high surrogate");
             }
 
             var secondEscapeStart = index + 1;
             index += 2;
-            var hexValue2 = ReadFourHexDigits(text, ref index, secondEscapeStart, quote);
+            var hexValue2 = ReadFourHexDigits(text, ref index, endLimit, secondEscapeStart, quote);
             if (hexValue2 is < 0xDC00 or > 0xDFFF)
             {
                 ThrowUnicodeSurrogateError(text, escapeStart, index + 1, hexStart, "high surrogate not followed by low surrogate");
@@ -641,32 +685,31 @@ internal static class StringCodec
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int ReadTwoHexDigits(string text, ref int index, int escapeStart, char quote)
+    private static int ReadTwoHexDigits(string text, ref int index, int endLimit, int escapeStart, char quote)
     {
-        var len = text.Length;
         var table = HexValueTable;
         var idx = index + 1;
-        if (idx >= len)
+        if (idx >= endLimit)
         {
-            ThrowHexEscapeError(text, escapeStart, idx, quote, JsoncParseErrorKind.ExpectedTwoHexDigits);
+            ThrowHexEscapeError(text, escapeStart, idx, endLimit, quote, JsoncParseErrorKind.ExpectedTwoHexDigits);
         }
         var c0 = text[idx];
         var d0 = c0 < 128 ? table[c0] : (byte)0xFF;
         if (d0 == 0xFF)
         {
-            ThrowHexEscapeError(text, escapeStart, idx, quote, JsoncParseErrorKind.ExpectedTwoHexDigits);
+            ThrowHexEscapeError(text, escapeStart, idx, endLimit, quote, JsoncParseErrorKind.ExpectedTwoHexDigits);
         }
 
         idx++;
-        if (idx >= len)
+        if (idx >= endLimit)
         {
-            ThrowHexEscapeError(text, escapeStart, idx, quote, JsoncParseErrorKind.ExpectedTwoHexDigits);
+            ThrowHexEscapeError(text, escapeStart, idx, endLimit, quote, JsoncParseErrorKind.ExpectedTwoHexDigits);
         }
         var c1 = text[idx];
         var d1 = c1 < 128 ? table[c1] : (byte)0xFF;
         if (d1 == 0xFF)
         {
-            ThrowHexEscapeError(text, escapeStart, idx, quote, JsoncParseErrorKind.ExpectedTwoHexDigits);
+            ThrowHexEscapeError(text, escapeStart, idx, endLimit, quote, JsoncParseErrorKind.ExpectedTwoHexDigits);
         }
 
         index = idx;
@@ -674,11 +717,10 @@ internal static class StringCodec
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int ReadFourHexDigits(string text, ref int index, int escapeStart, char quote)
+    private static int ReadFourHexDigits(string text, ref int index, int endLimit, int escapeStart, char quote)
     {
-        var len = text.Length;
         var table = HexValueTable;
-        if (index + 4 < len)
+        if (index + 4 < endLimit)
         {
             var c0 = text[index + 1];
             var c1 = text[index + 2];
@@ -698,26 +740,26 @@ internal static class StringCodec
             }
         }
 
-        return ReadFourHexDigitsSlow(text, ref index, escapeStart, quote);
+        return ReadFourHexDigitsSlow(text, ref index, endLimit, escapeStart, quote);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int ReadFourHexDigitsSlow(string text, ref int index, int escapeStart, char quote)
+    private static int ReadFourHexDigitsSlow(string text, ref int index, int endLimit, int escapeStart, char quote)
     {
         var table = HexValueTable;
         var value = 0;
         for (var d = 0; d < 4; d++)
         {
             index++;
-            if (index >= text.Length)
+            if (index >= endLimit)
             {
-                ThrowHexEscapeError(text, escapeStart, index, quote, JsoncParseErrorKind.ExpectedFourHexDigits);
+                ThrowHexEscapeError(text, escapeStart, index, endLimit, quote, JsoncParseErrorKind.ExpectedFourHexDigits);
             }
             var c = text[index];
             var digit = c < 128 ? table[c] : (byte)0xFF;
             if (digit == 0xFF)
             {
-                ThrowHexEscapeError(text, escapeStart, index, quote, JsoncParseErrorKind.ExpectedFourHexDigits);
+                ThrowHexEscapeError(text, escapeStart, index, endLimit, quote, JsoncParseErrorKind.ExpectedFourHexDigits);
             }
             value = (value << 4) | digit;
         }
@@ -733,16 +775,20 @@ internal static class StringCodec
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowUnterminatedString(string text, int startIndex) =>
+        ThrowUnterminatedString(text, startIndex, text.Length);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowUnterminatedString(string text, int startIndex, int endLimit) =>
         throw JsoncParseException.Create(
             text,
-            new TextSpan(startIndex, text.Length),
+            new TextSpan(startIndex, endLimit),
             JsoncParseErrorKind.UnterminatedStringLiteral);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowTrailingTextInRawString(string rawValue, int endIndex) =>
+    private static void ThrowTrailingTextInRawString(string rawValue, int endIndex, int endLimit) =>
         throw JsoncParseException.Create(
             rawValue,
-            new TextSpan(endIndex, rawValue.Length),
+            new TextSpan(endIndex, endLimit),
             JsoncParseErrorKind.UnexpectedToken);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -761,15 +807,16 @@ internal static class StringCodec
         string text,
         int escapeStart,
         int currentIndex,
+        int endLimit,
         char quote,
         JsoncParseErrorKind kind)
     {
-        if (currentIndex >= text.Length || text[currentIndex] == quote || text[currentIndex] < 0x20)
+        if (currentIndex >= endLimit || text[currentIndex] == quote || text[currentIndex] < 0x20)
         {
             throw JsoncParseException.Create(text, new TextSpan(escapeStart, currentIndex), kind);
         }
 
-        ThrowEscapeError(text, escapeStart, currentIndex, kind);
+        ThrowEscapeError(text, escapeStart, currentIndex, endLimit, kind);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -777,11 +824,20 @@ internal static class StringCodec
         string text,
         int escapeStart,
         int currentIndex,
+        JsoncParseErrorKind kind) =>
+        ThrowEscapeError(text, escapeStart, currentIndex, text.Length, kind);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowEscapeError(
+        string text,
+        int escapeStart,
+        int currentIndex,
+        int endLimit,
         JsoncParseErrorKind kind)
     {
-        var end = currentIndex < text.Length
-            ? currentIndex + (char.IsHighSurrogate(text[currentIndex]) && currentIndex + 1 < text.Length && char.IsLowSurrogate(text[currentIndex + 1]) ? 2 : 1)
-            : text.Length;
+        var end = currentIndex < endLimit
+            ? currentIndex + (char.IsHighSurrogate(text[currentIndex]) && currentIndex + 1 < endLimit && char.IsLowSurrogate(text[currentIndex + 1]) ? 2 : 1)
+            : endLimit;
         throw JsoncParseException.Create(text, new TextSpan(escapeStart, end), kind);
     }
 

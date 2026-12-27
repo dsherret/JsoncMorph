@@ -43,8 +43,7 @@ public sealed class CstObject : CstContainerNode
 
         for (var i = 0; i < _children.Count; i++)
         {
-            if (_children[i] is CstObjectProp prop &&
-                string.Equals(prop.DecodedName, name, StringComparison.Ordinal))
+            if (_children[i] is CstObjectProp prop && prop.HasName(name))
             {
                 return prop;
             }

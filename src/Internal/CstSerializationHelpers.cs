@@ -168,7 +168,7 @@ internal static class CstSerializationHelpers
                         continue;
                     }
 
-                    if (prop.DecodedName is not { } name || prop.Value is not { } valNode)
+                    if (prop.Name is not { } nameNode || prop.Value is not { } valNode)
                     {
                         continue;
                     }
@@ -178,7 +178,11 @@ internal static class CstSerializationHelpers
                     {
                         sb.Append(',');
                     }
-                    StringCodec.WriteEncodedString(sb, name, '"');
+                    if (!TryWritePropertyNameStrictJson(nameNode, sb))
+                    {
+                        sb.Length = startLen;
+                        continue;
+                    }
                     sb.Append(':');
 
                     if (TryWriteLeafStrictJson(valNode, sb, out var ok))
@@ -327,7 +331,14 @@ internal static class CstSerializationHelpers
         switch (node)
         {
             case CstStringLit str:
-                if (str.TryGetDecodedValue(out var decoded))
+            {
+                var slice = str.RawSlice;
+                if (StringCodec.IsAlreadyEncodedDoubleQuotedString(slice.Source, slice.Start, slice.Length))
+                {
+                    slice.AppendTo(sb);
+                    succeeded = true;
+                }
+                else if (str.TryGetDecodedValue(out var decoded))
                 {
                     StringCodec.WriteEncodedString(sb, decoded!, '"');
                     succeeded = true;
@@ -337,10 +348,21 @@ internal static class CstSerializationHelpers
                     succeeded = false;
                 }
                 return true;
+            }
             case CstNumberLit num:
-                sb.Append(NumberCodec.ToStrictJsonNumber(num.RawValue));
+            {
+                var slice = num.RawSlice;
+                if (NumberCodec.IsAlreadyStrictJsonNumber(slice.Source, slice.Start, slice.Length))
+                {
+                    slice.AppendTo(sb);
+                }
+                else
+                {
+                    sb.Append(NumberCodec.ToStrictJsonNumber(num.RawValue));
+                }
                 succeeded = true;
                 return true;
+            }
             case CstBooleanLit b:
                 sb.Append(b.Value ? "true" : "false");
                 succeeded = true;
@@ -351,6 +373,33 @@ internal static class CstSerializationHelpers
                 return true;
             default:
                 succeeded = false;
+                return false;
+        }
+    }
+
+    private static bool TryWritePropertyNameStrictJson(CstLeafNode nameNode, StringBuilder sb)
+    {
+        switch (nameNode)
+        {
+            case CstStringLit str:
+            {
+                var slice = str.RawSlice;
+                if (StringCodec.IsAlreadyEncodedDoubleQuotedString(slice.Source, slice.Start, slice.Length))
+                {
+                    slice.AppendTo(sb);
+                    return true;
+                }
+                if (str.TryGetDecodedValue(out var decoded))
+                {
+                    StringCodec.WriteEncodedString(sb, decoded!, '"');
+                    return true;
+                }
+                return false;
+            }
+            case CstWordLit word:
+                StringCodec.WriteEncodedString(sb, word.RawValue, '"');
+                return true;
+            default:
                 return false;
         }
     }

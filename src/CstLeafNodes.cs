@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using JsoncMorph.Internal;
 
@@ -8,28 +9,33 @@ namespace JsoncMorph;
 /// </summary>
 public sealed class CstStringLit : CstLeafNode
 {
-    private string _rawValue;
+    private TextSlice _raw;
 
     internal CstStringLit(string rawValue)
     {
-        _rawValue = rawValue;
+        _raw = new TextSlice(rawValue);
+    }
+
+    internal CstStringLit(string source, int start, int length)
+    {
+        _raw = new TextSlice(source, start, length);
     }
 
     /// <summary>
     /// Raw string literal text including surrounding quotes and escape sequences.
     /// </summary>
-    public string RawValue => _rawValue;
+    public string RawValue => _raw.GetString();
 
     /// <summary>
     /// Decoded string value with quotes removed and escape sequences resolved.
     /// </summary>
-    public string DecodedValue => StringCodec.DecodeRawString(_rawValue);
+    public string DecodedValue => StringCodec.DecodeRawSlice(_raw.Source, _raw.Start, _raw.Length);
 
     /// <summary>
     /// Attempts to decode the string literal without throwing if the raw value was manually set to invalid text.
     /// </summary>
     public bool TryGetDecodedValue(out string? decodedValue) =>
-        StringCodec.TryDecodeRawString(_rawValue, out decodedValue);
+        StringCodec.TryDecodeRawSlice(_raw.Source, _raw.Start, _raw.Length, out decodedValue);
 
     /// <summary>
     /// Updates the string value, preserving the existing quote style (<c>"</c> or <c>'</c>) and escaping special characters.
@@ -42,8 +48,8 @@ public sealed class CstStringLit : CstLeafNode
             throw new ArgumentNullException(nameof(value));
         }
 
-        var quoteChar = _rawValue.Length > 0 && _rawValue[0] == '\'' ? '\'' : '"';
-        _rawValue = StringCodec.EncodeString(value, quoteChar);
+        var quoteChar = _raw.Length > 0 && _raw[0] == '\'' ? '\'' : '"';
+        _raw.SetOwned(StringCodec.EncodeString(value, quoteChar));
     }
 
     /// <summary>
@@ -52,7 +58,7 @@ public sealed class CstStringLit : CstLeafNode
     /// <param name="rawValue">Raw string literal including quotes.</param>
     public void SetRawValue(string rawValue)
     {
-        _rawValue = rawValue ?? throw new ArgumentNullException(nameof(rawValue));
+        _raw.SetOwned(rawValue ?? throw new ArgumentNullException(nameof(rawValue)));
     }
 
     /// <summary>
@@ -65,7 +71,57 @@ public sealed class CstStringLit : CstLeafNode
     public override void Remove() => CstMutationHelpers.RemoveCommaSeparated(this);
 
     /// <inheritdoc />
-    public override void WriteTo(StringBuilder builder) => builder.Append(_rawValue);
+    public override void WriteTo(StringBuilder builder) => _raw.AppendTo(builder);
+
+    internal TextSlice RawSlice => _raw;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool MatchesDecoded(string name)
+    {
+        var rawLen = _raw.Length;
+        var expectedLen = name.Length + 2;
+        if (rawLen < expectedLen)
+        {
+            return false;
+        }
+
+        var src = _raw.Source;
+        var start = _raw.Start;
+        var quote = src[start];
+        if ((quote != '"' && quote != '\'') || src[start + rawLen - 1] != quote)
+        {
+            return false;
+        }
+
+        if (rawLen == expectedLen)
+        {
+            // every escape sequence shrinks the string, so equal length can only match with zero escapes
+            if (string.CompareOrdinal(src, start + 1, name, 0, name.Length) != 0)
+            {
+                return false;
+            }
+
+            // guard against invalid unescaped quotes, backslashes, or control characters from SetRawValue
+            for (var i = 0; i < name.Length; i++)
+            {
+                var c = name[i];
+                if (c == quote || c == '\\' || c < 0x20)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // a raw string longer than name.Length + 2 can only match if it contains an escape sequence
+        if (src.IndexOf('\\', start + 1, rawLen - 2) < 0)
+        {
+            return false;
+        }
+
+        return TryGetDecodedValue(out var decoded) && string.Equals(decoded, name, StringComparison.Ordinal);
+    }
 
     internal static CstStringLit CreateEscaped(string value) =>
         new(StringCodec.EncodeString(value, '"'));
@@ -76,24 +132,29 @@ public sealed class CstStringLit : CstLeafNode
 /// </summary>
 public sealed class CstWordLit : CstLeafNode
 {
-    private string _rawValue;
+    private TextSlice _raw;
 
     internal CstWordLit(string rawValue)
     {
-        _rawValue = rawValue;
+        _raw = new TextSlice(rawValue);
+    }
+
+    internal CstWordLit(string source, int start, int length)
+    {
+        _raw = new TextSlice(source, start, length);
     }
 
     /// <summary>
     /// Raw text of the word literal.
     /// </summary>
-    public string RawValue => _rawValue;
+    public string RawValue => _raw.GetString();
 
     /// <summary>
     /// Sets the raw text of the word literal.
     /// </summary>
     public void SetRawValue(string rawValue)
     {
-        _rawValue = rawValue ?? throw new ArgumentNullException(nameof(rawValue));
+        _raw.SetOwned(rawValue ?? throw new ArgumentNullException(nameof(rawValue)));
     }
 
     /// <summary>
@@ -106,7 +167,10 @@ public sealed class CstWordLit : CstLeafNode
     public override void Remove() => CstMutationHelpers.RemoveCommaSeparated(this);
 
     /// <inheritdoc />
-    public override void WriteTo(StringBuilder builder) => builder.Append(_rawValue);
+    public override void WriteTo(StringBuilder builder) => _raw.AppendTo(builder);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool MatchesName(string name) => _raw.EqualsOrdinal(name);
 }
 
 /// <summary>
@@ -114,24 +178,29 @@ public sealed class CstWordLit : CstLeafNode
 /// </summary>
 public sealed class CstNumberLit : CstLeafNode
 {
-    private string _rawValue;
+    private TextSlice _raw;
 
     internal CstNumberLit(string rawValue)
     {
-        _rawValue = rawValue;
+        _raw = new TextSlice(rawValue);
+    }
+
+    internal CstNumberLit(string source, int start, int length)
+    {
+        _raw = new TextSlice(source, start, length);
     }
 
     /// <summary>
     /// Raw numeric text as written in the source.
     /// </summary>
-    public string RawValue => _rawValue;
+    public string RawValue => _raw.GetString();
 
     /// <summary>
     /// Sets the raw numeric text.
     /// </summary>
     public void SetRawValue(string rawValue)
     {
-        _rawValue = rawValue ?? throw new ArgumentNullException(nameof(rawValue));
+        _raw.SetOwned(rawValue ?? throw new ArgumentNullException(nameof(rawValue)));
     }
 
     /// <summary>
@@ -144,7 +213,9 @@ public sealed class CstNumberLit : CstLeafNode
     public override void Remove() => CstMutationHelpers.RemoveCommaSeparated(this);
 
     /// <inheritdoc />
-    public override void WriteTo(StringBuilder builder) => builder.Append(_rawValue);
+    public override void WriteTo(StringBuilder builder) => _raw.AppendTo(builder);
+
+    internal TextSlice RawSlice => _raw;
 }
 
 /// <summary>
@@ -209,36 +280,39 @@ public sealed class CstNullKeyword : CstLeafNode
 /// </summary>
 public sealed class CstComment : CstLeafNode
 {
-    private string _rawValue;
+    private TextSlice _raw;
 
     internal CstComment(string rawValue)
     {
-        _rawValue = rawValue;
+        _raw = new TextSlice(rawValue);
+    }
+
+    internal CstComment(string source, int start, int length)
+    {
+        _raw = new TextSlice(source, start, length);
     }
 
     /// <summary>
     /// Raw comment text including <c>//</c> or <c>/* ... */</c>.
     /// </summary>
-    public string RawValue => _rawValue;
+    public string RawValue => _raw.GetString();
 
     /// <summary>
     /// Whether this is a <c>//</c> line comment.
     /// </summary>
-    public bool IsLineComment => _rawValue.StartsWith("//", StringComparison.Ordinal);
+    public bool IsLineComment => _raw.StartsWithDoubleSlash();
 
     /// <summary>
     /// Whether this is a <c>/* ... */</c> block comment.
     /// </summary>
     public bool IsBlockComment => !IsLineComment;
 
-    internal bool IsMultiline => _rawValue.IndexOf('\n') >= 0 || _rawValue.IndexOf('\r') >= 0;
-
     /// <summary>
     /// Sets the raw comment text, which should start with <c>//</c> or be enclosed in <c>/* ... */</c>.
     /// </summary>
     public void SetRawValue(string rawValue)
     {
-        _rawValue = rawValue ?? throw new ArgumentNullException(nameof(rawValue));
+        _raw.SetOwned(rawValue ?? throw new ArgumentNullException(nameof(rawValue)));
     }
 
     /// <inheritdoc />
@@ -277,9 +351,9 @@ public sealed class CstComment : CstLeafNode
                 for (var i = 0; i < leadingWhitespace.Count; i++)
                 {
                     var ws = leadingWhitespace[i];
-                    if (isFirstLineAtRoot && ws.ChildIndex == 0 && ws.Value.Length > 0 && ws.Value[0] == '\uFEFF')
+                    if (isFirstLineAtRoot && ws.ChildIndex == 0 && ws.Length > 0 && ws.FirstChar == '\uFEFF')
                     {
-                        if (ws.Value.Length > 1)
+                        if (ws.Length > 1)
                         {
                             ws.SetValue("\uFEFF");
                         }
@@ -310,7 +384,9 @@ public sealed class CstComment : CstLeafNode
     }
 
     /// <inheritdoc />
-    public override void WriteTo(StringBuilder builder) => builder.Append(_rawValue);
+    public override void WriteTo(StringBuilder builder) => _raw.AppendTo(builder);
+
+    internal bool IsMultiline => _raw.ContainsNewlineChar();
 }
 
 /// <summary>
@@ -318,31 +394,40 @@ public sealed class CstComment : CstLeafNode
 /// </summary>
 public sealed class CstWhitespace : CstLeafNode
 {
-    private string _value;
+    private TextSlice _value;
 
     internal CstWhitespace(string value)
     {
-        _value = value;
+        _value = new TextSlice(TextSlice.InternWhitespace(value));
+    }
+
+    internal CstWhitespace(TextSlice slice)
+    {
+        _value = slice;
     }
 
     /// <summary>
     /// The whitespace string.
     /// </summary>
-    public string Value => _value;
+    public string Value => _value.GetString();
 
     /// <summary>
     /// Sets the whitespace string.
     /// </summary>
     public void SetValue(string value)
     {
-        _value = value ?? throw new ArgumentNullException(nameof(value));
+        _value.SetOwned(TextSlice.InternWhitespace(value ?? throw new ArgumentNullException(nameof(value))));
     }
 
     /// <inheritdoc />
     public override void Remove() => RemoveRaw();
 
     /// <inheritdoc />
-    public override void WriteTo(StringBuilder builder) => builder.Append(_value);
+    public override void WriteTo(StringBuilder builder) => _value.AppendTo(builder);
+
+    internal int Length => _value.Length;
+
+    internal char FirstChar => _value[0];
 }
 
 /// <summary>
