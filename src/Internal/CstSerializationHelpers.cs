@@ -178,7 +178,7 @@ internal static class CstSerializationHelpers
                     {
                         sb.Append(',');
                     }
-                    sb.Append(StringCodec.EncodeString(name, '"'));
+                    StringCodec.WriteEncodedString(sb, name, '"');
                     sb.Append(':');
 
                     if (TryWriteLeafStrictJson(valNode, sb, out var ok))
@@ -329,7 +329,7 @@ internal static class CstSerializationHelpers
             case CstStringLit str:
                 if (str.TryGetDecodedValue(out var decoded))
                 {
-                    sb.Append(StringCodec.EncodeString(decoded!, '"'));
+                    StringCodec.WriteEncodedString(sb, decoded!, '"');
                     succeeded = true;
                 }
                 else

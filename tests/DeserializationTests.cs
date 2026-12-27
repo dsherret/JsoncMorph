@@ -271,4 +271,117 @@ public sealed class DeserializationTests
         Assert.False(objVal.TryGetProperty("bad", out _));
         Assert.Equal("{\"a\":1,\"b\":2}", objCst.ToStrictJson());
     }
+
+    [Fact]
+    public void ParseToValueAndDeserializeMatchParseOnAllErrorsAndEdgeCases()
+    {
+        var errorCases = new (string Input, ParseOptions Options)[]
+        {
+            ("{ \"test\": 5, }", ParseOptions.Strict),
+            ("[ \"test\", ]", ParseOptions.Strict),
+            ("[ \"test\" ] // 1", ParseOptions.Strict),
+            ("[ \"test\" /* 1 */]", ParseOptions.Strict),
+            ("{ word: 5 }", ParseOptions.Strict),
+            ("{ true: 5 }", ParseOptions.Strict),
+            ("{ \"a\": 1 null: 2 }", ParseOptions.Strict),
+            ("{ \"key\": 'value' }", ParseOptions.Strict),
+            ("{ \"key\": 0xFF }", ParseOptions.Strict),
+            ("{ \"key\": +42 }", ParseOptions.Strict),
+            ("{ \"key\": .5 }", ParseOptions.Strict),
+            ("{ \"key\": 5. }", ParseOptions.Strict),
+            ("{ \"key\": -Infinity }", ParseOptions.Strict),
+            ("{ \"key\": NaN }", ParseOptions.Strict),
+            ("[1 2]", ParseOptions.Strict),
+            ("[1 a ]", ParseOptions.Strict),
+            ("[][]", ParseOptions.Loose),
+            ("{", ParseOptions.Loose),
+            ("[", ParseOptions.Loose),
+            ("{ [] }", ParseOptions.Loose),
+            ("{ a b: 5 }", ParseOptions.Loose),
+            ("{ \"a\": }", ParseOptions.Default),
+            ("{ \"a\":", ParseOptions.Default),
+            ("[:]", ParseOptions.Loose),
+            ("/* unterminated", ParseOptions.Loose),
+            ("\"unterminated", ParseOptions.Loose),
+            ("\"a\nb\"", ParseOptions.Loose),
+            ("\u00851", ParseOptions.Loose),
+            ("{ \"a\": +foo }", ParseOptions.Loose),
+            ("{ \"a\": 0x+1 }", ParseOptions.Loose),
+            ("{ \"a\": 1 'b': 2 }", ParseOptions.Strict),
+            ("1 /", ParseOptions.Default),
+            (new string('[', 513) + new string(']', 513), ParseOptions.Default),
+            (string.Concat(Enumerable.Repeat("{\"q\":", 513)) + new string('}', 513), ParseOptions.Default),
+            ("{}", ParseOptions.Default with { MaxNestingDepth = 0 }),
+            ("[]", ParseOptions.Default with { MaxNestingDepth = 0 }),
+        };
+
+        foreach (var (input, options) in errorCases)
+        {
+            var parseEx = Assert.Throws<JsoncParseException>(() => CstRootNode.Parse(input, options));
+            var valueEx = Assert.Throws<JsoncParseException>(() => CstRootNode.ParseToValue(input, options));
+            var deserEx = Assert.Throws<JsoncParseException>(() => CstRootNode.Deserialize<JsonElement>(input, options));
+
+            Assert.Equal(parseEx.Kind, valueEx.Kind);
+            Assert.Equal(parseEx.Span, valueEx.Span);
+            Assert.Equal(parseEx.Line, valueEx.Line);
+            Assert.Equal(parseEx.Column, valueEx.Column);
+
+            Assert.Equal(parseEx.Kind, deserEx.Kind);
+            Assert.Equal(parseEx.Span, deserEx.Span);
+            Assert.Equal(parseEx.Line, deserEx.Line);
+            Assert.Equal(parseEx.Column, deserEx.Column);
+        }
+
+        // valid edge cases: BOM, empty containers, depth-512, unicode escapes, JSON5 features
+        var bomValue = CstRootNode.ParseToValue("\uFEFF{ \"emptyObj\": {}, \"emptyArr\": [], \"flag\": true, \"off\": false, \"n\": null }")!;
+        Assert.Equal(0, bomValue["emptyObj"].AsObject().Count);
+        Assert.Equal(0, bomValue["emptyArr"].AsArray().Count);
+        Assert.True(bomValue["flag"].GetBoolean());
+        Assert.False(bomValue["off"].GetBoolean());
+        Assert.True(bomValue["n"].IsNull);
+
+        var deepArr = new string('[', 512) + "1" + new string(']', 512);
+        Assert.Equal(JsoncValueKind.Array, CstRootNode.ParseToValue(deepArr)!.Kind);
+
+        var deepObj = string.Concat(Enumerable.Repeat("{\"q\":", 512)) + "1" + new string('}', 512);
+        Assert.Equal(JsoncValueKind.Object, CstRootNode.ParseToValue(deepObj)!.Kind);
+
+        // JSON5 extended escapes, unicode, hex, non-finite, bare decimals, unary +, missing commas via direct Deserialize
+        var looseJson5 = "\uFEFF{\r  // comment\r  'host': 'café\\u0020\\x41\\\r\nB',\r  port: 0x1538\r  useSsl: true,\r}";
+        var cfg = CstRootNode.Deserialize(looseJson5, TestJsonContext.Default.DatabaseConfig, ParseOptions.Loose);
+        Assert.NotNull(cfg);
+        Assert.Equal("café AB", cfg!.Host);
+        Assert.Equal(0x1538, cfg.Port);
+        Assert.True(cfg.UseSsl);
+
+        // direct Deserialize on empty/comment-only documents returns default
+        Assert.Null(CstRootNode.Deserialize<DatabaseConfig>("// only comment\n"));
+        Assert.Null(CstRootNode.Deserialize("   ", TestJsonContext.Default.DatabaseConfig));
+
+        // direct Deserialize normalizes bare decimals, unary +, negative hex, non-finite numbers, and extended escapes
+        var normalizedElem = CstRootNode.Deserialize<JsonElement>(
+            "[.5, 5., 5.e3, -0., +42, -0x10, -0x0, Infinity, -Infinity, +Infinity, NaN, -NaN, \"a\\\"b\", \"it\\'s\", '\\\"\\0\\v']",
+            ParseOptions.Loose);
+        Assert.Equal(0.5, normalizedElem[0].GetDouble());
+        Assert.Equal(5.0, normalizedElem[1].GetDouble());
+        Assert.Equal(5000.0, normalizedElem[2].GetDouble());
+        Assert.Equal(0.0, normalizedElem[3].GetDouble());
+        Assert.Equal(42, normalizedElem[4].GetInt32());
+        Assert.Equal(-16, normalizedElem[5].GetInt32());
+        Assert.Equal(0, normalizedElem[6].GetInt32());
+        Assert.Equal("Infinity", normalizedElem[7].GetString());
+        Assert.Equal("-Infinity", normalizedElem[8].GetString());
+        Assert.Equal("Infinity", normalizedElem[9].GetString());
+        Assert.Equal("NaN", normalizedElem[10].GetString());
+        Assert.Equal("NaN", normalizedElem[11].GetString());
+        Assert.Equal("a\"b", normalizedElem[12].GetString());
+        Assert.Equal("it's", normalizedElem[13].GetString());
+        Assert.Equal("\"\0\v", normalizedElem[14].GetString());
+
+        // null guards
+        Assert.Throws<ArgumentNullException>(() => CstRootNode.ParseToValue(null!));
+        Assert.Throws<ArgumentNullException>(() => CstRootNode.Deserialize<DatabaseConfig>(null!));
+        Assert.Throws<ArgumentNullException>(() => CstRootNode.Deserialize(null!, TestJsonContext.Default.DatabaseConfig));
+        Assert.Throws<ArgumentNullException>(() => CstRootNode.Deserialize("{}", (System.Text.Json.Serialization.Metadata.JsonTypeInfo<DatabaseConfig>)null!));
+    }
 }

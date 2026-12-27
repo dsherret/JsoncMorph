@@ -96,8 +96,15 @@ public sealed class CstRootNode : CstContainerNode
     /// </summary>
     /// <param name="text">JSONC text to parse.</param>
     /// <param name="options">Optional parse options; defaults to <see cref="ParseOptions.Default"/> (standard JSONC).</param>
-    public static JsoncValue? ParseToValue(string text, ParseOptions? options = null) =>
-        Parse(text, options).ToValue();
+    public static JsoncValue? ParseToValue(string text, ParseOptions? options = null)
+    {
+        if (text is null)
+        {
+            throw new ArgumentNullException(nameof(text));
+        }
+
+        return ValueParser.Parse(text, options ?? ParseOptions.Default);
+    }
 
 #if NET8_0_OR_GREATER
     /// <summary>
@@ -111,8 +118,15 @@ public sealed class CstRootNode : CstContainerNode
     public static T? Deserialize<T>(
         string text,
         ParseOptions? parseOptions = null,
-        JsonSerializerOptions? serializerOptions = null) =>
-        Parse(text, parseOptions).Deserialize<T>(serializerOptions);
+        JsonSerializerOptions? serializerOptions = null)
+    {
+        if (text is null)
+        {
+            throw new ArgumentNullException(nameof(text));
+        }
+
+        return StrictJsonNormalizer.Deserialize<T>(text, parseOptions ?? ParseOptions.Default, serializerOptions);
+    }
 
     /// <summary>
     /// Parses JSONC text and deserializes the root value into an instance of <typeparamref name="T"/> using source-generated <see cref="JsonTypeInfo{T}"/> metadata (NativeAOT-compatible).
@@ -123,8 +137,20 @@ public sealed class CstRootNode : CstContainerNode
     public static T? Deserialize<T>(
         string text,
         JsonTypeInfo<T> jsonTypeInfo,
-        ParseOptions? parseOptions = null) =>
-        Parse(text, parseOptions).Deserialize(jsonTypeInfo);
+        ParseOptions? parseOptions = null)
+    {
+        if (text is null)
+        {
+            throw new ArgumentNullException(nameof(text));
+        }
+
+        if (jsonTypeInfo is null)
+        {
+            throw new ArgumentNullException(nameof(jsonTypeInfo));
+        }
+
+        return StrictJsonNormalizer.Deserialize(text, jsonTypeInfo, parseOptions ?? ParseOptions.Default);
+    }
 #endif
 
     /// <summary>
