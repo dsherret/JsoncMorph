@@ -1,29 +1,90 @@
 using System.Globalization;
+using System.Numerics;
 
 namespace JsoncMorph.Internal;
 
 internal static class NumberCodec
 {
+    private const NumberStyles SignedIntegerStyles = NumberStyles.AllowLeadingSign;
+    private const NumberStyles UnsignedIntegerStyles = NumberStyles.None;
+    private const NumberStyles FloatNumberStyles =
+        NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
+
     public static int ParseInt32(string raw)
     {
-        if (TryParseHexInt64(raw, out var hexVal))
+        ValidateNotDoubleSigned(raw);
+        if (TryExtractHex(raw, out var isNegative, out var hexStart))
         {
-            return checked((int)hexVal);
+            var magnitude = ParseHexUInt64(raw, hexStart);
+            if (!isNegative)
+            {
+                if (magnitude > int.MaxValue)
+                {
+                    throw new OverflowException($"Value '{raw}' is outside the range of an Int32.");
+                }
+                return (int)magnitude;
+            }
+
+            if (magnitude == 0x8000_0000UL)
+            {
+                return int.MinValue;
+            }
+            if (magnitude > 0x8000_0000UL)
+            {
+                throw new OverflowException($"Value '{raw}' is outside the range of an Int32.");
+            }
+            return -(int)magnitude;
         }
 
         var normalized = NormalizeDecimal(raw);
-        return int.Parse(normalized, NumberStyles.Integer, CultureInfo.InvariantCulture);
+        return int.Parse(normalized, SignedIntegerStyles, CultureInfo.InvariantCulture);
     }
 
     public static long ParseInt64(string raw)
     {
-        if (TryParseHexInt64(raw, out var hexVal))
+        ValidateNotDoubleSigned(raw);
+        if (TryExtractHex(raw, out var isNegative, out var hexStart))
         {
-            return hexVal;
+            var magnitude = ParseHexUInt64(raw, hexStart);
+            if (!isNegative)
+            {
+                if (magnitude > long.MaxValue)
+                {
+                    throw new OverflowException($"Value '{raw}' is outside the range of an Int64.");
+                }
+                return (long)magnitude;
+            }
+
+            if (magnitude == 0x8000_0000_0000_0000UL)
+            {
+                return long.MinValue;
+            }
+            if (magnitude > 0x8000_0000_0000_0000UL)
+            {
+                throw new OverflowException($"Value '{raw}' is outside the range of an Int64.");
+            }
+            return -(long)magnitude;
         }
 
         var normalized = NormalizeDecimal(raw);
-        return long.Parse(normalized, NumberStyles.Integer, CultureInfo.InvariantCulture);
+        return long.Parse(normalized, SignedIntegerStyles, CultureInfo.InvariantCulture);
+    }
+
+    public static ulong ParseUInt64(string raw)
+    {
+        ValidateNotDoubleSigned(raw);
+        if (TryExtractHex(raw, out var isNegative, out var hexStart))
+        {
+            var magnitude = ParseHexUInt64(raw, hexStart);
+            if (isNegative && magnitude != 0)
+            {
+                throw new OverflowException($"Value '{raw}' is outside the range of a UInt64.");
+            }
+            return magnitude;
+        }
+
+        var normalized = NormalizeDecimal(raw);
+        return ulong.Parse(normalized, UnsignedIntegerStyles, CultureInfo.InvariantCulture);
     }
 
     public static double ParseDouble(string raw)
@@ -41,24 +102,38 @@ internal static class NumberCodec
                 return double.NaN;
         }
 
-        if (TryParseHexInt64(raw, out var hexVal))
+        ValidateNotDoubleSigned(raw);
+        if (TryExtractHex(raw, out var isNegative, out var hexStart))
         {
-            return hexVal;
+            if (TryParseHexUInt64(raw, hexStart, out var magnitude))
+            {
+                return isNegative ? -(double)magnitude : (double)magnitude;
+            }
+
+            var big = ParseHexBigInteger(raw, hexStart);
+            return isNegative ? -(double)big : (double)big;
         }
 
         var normalized = NormalizeDecimal(raw);
-        return double.Parse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture);
+        return double.Parse(normalized, FloatNumberStyles, CultureInfo.InvariantCulture);
     }
 
     public static decimal ParseDecimal(string raw)
     {
-        if (TryParseHexInt64(raw, out var hexVal))
+        ValidateNotDoubleSigned(raw);
+        if (TryExtractHex(raw, out var isNegative, out var hexStart))
         {
-            return hexVal;
+            if (TryParseHexUInt64(raw, hexStart, out var magnitude))
+            {
+                return isNegative ? -(decimal)magnitude : (decimal)magnitude;
+            }
+
+            var big = ParseHexBigInteger(raw, hexStart);
+            return isNegative ? -(decimal)big : (decimal)big;
         }
 
         var normalized = NormalizeDecimal(raw);
-        return decimal.Parse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture);
+        return decimal.Parse(normalized, FloatNumberStyles, CultureInfo.InvariantCulture);
     }
 
     public static string ToStrictJsonNumber(string raw)
@@ -76,52 +151,138 @@ internal static class NumberCodec
                 return "\"NaN\"";
         }
 
-        if (TryParseHexNumberString(raw, out var hexDecimal))
+        ValidateNotDoubleSigned(raw);
+        if (TryExtractHex(raw, out var isNegative, out var hexStart))
         {
-            return hexDecimal;
+            if (TryParseHexUInt64(raw, hexStart, out var magnitude))
+            {
+                if (isNegative)
+                {
+                    return magnitude == 0
+                        ? "-0"
+                        : "-" + magnitude.ToString(CultureInfo.InvariantCulture);
+                }
+
+                return magnitude.ToString(CultureInfo.InvariantCulture);
+            }
+
+            var big = ParseHexBigInteger(raw, hexStart);
+            if (isNegative)
+            {
+                return big.IsZero
+                    ? "-0"
+                    : "-" + big.ToString(CultureInfo.InvariantCulture);
+            }
+
+            return big.ToString(CultureInfo.InvariantCulture);
         }
 
         return NormalizeDecimal(raw);
     }
 
-    private static bool TryParseHexInt64(string raw, out long value)
+    private static void ValidateNotDoubleSigned(string raw)
     {
-        var isNegative = raw.Length > 0 && raw[0] == '-';
+        if (raw.Length >= 2 && (raw[0] == '+' || raw[0] == '-') && (raw[1] == '+' || raw[1] == '-'))
+        {
+            throw new FormatException($"Invalid numeric literal '{raw}'.");
+        }
+    }
+
+    private static bool TryExtractHex(string raw, out bool isNegative, out int hexStart)
+    {
+        isNegative = raw.Length > 0 && raw[0] == '-';
         var offset = raw.Length > 0 && (raw[0] == '-' || raw[0] == '+') ? 1 : 0;
         if (raw.Length - offset > 2 && raw[offset] == '0' && (raw[offset + 1] == 'x' || raw[offset + 1] == 'X'))
         {
-            var hexPart = raw.Substring(offset + 2);
-            var parsed = long.Parse(hexPart, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
-            value = isNegative ? checked(-parsed) : parsed;
+            hexStart = offset + 2;
             return true;
         }
 
-        value = 0;
+        hexStart = 0;
         return false;
     }
 
-    private static bool TryParseHexNumberString(string raw, out string decimalText)
+    private static ulong ParseHexUInt64(string raw, int hexStart)
     {
-        var isNegative = raw.Length > 0 && raw[0] == '-';
-        var offset = raw.Length > 0 && (raw[0] == '-' || raw[0] == '+') ? 1 : 0;
-        if (raw.Length - offset > 2 && raw[offset] == '0' && (raw[offset + 1] == 'x' || raw[offset + 1] == 'X'))
+        if (TryParseHexUInt64(raw, hexStart, out var value))
         {
-            var hexPart = raw.Substring(offset + 2);
-            if (!isNegative && ulong.TryParse(hexPart, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var unsignedVal))
-            {
-                decimalText = unsignedVal.ToString(CultureInfo.InvariantCulture);
-                return true;
-            }
-
-            if (long.TryParse(hexPart, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var signedVal))
-            {
-                decimalText = (-signedVal).ToString(CultureInfo.InvariantCulture);
-                return true;
-            }
+            return value;
         }
 
-        decimalText = string.Empty;
-        return false;
+        // validate syntax before reporting overflow so invalid digits throw FormatException
+        ValidateHexDigits(raw, hexStart);
+        throw new OverflowException($"Value '{raw}' is outside the range of a 64-bit integer.");
+    }
+
+    private static bool TryParseHexUInt64(string raw, int hexStart, out ulong value)
+    {
+        value = 0;
+        if (hexStart >= raw.Length)
+        {
+            return false;
+        }
+
+        for (var i = hexStart; i < raw.Length; i++)
+        {
+            if (!TryHexDigit(raw[i], out var digit))
+            {
+                return false;
+            }
+
+            if (value > (ulong.MaxValue >> 4))
+            {
+                return false;
+            }
+
+            value = (value << 4) | (uint)digit;
+        }
+
+        return true;
+    }
+
+    private static BigInteger ParseHexBigInteger(string raw, int hexStart)
+    {
+        ValidateHexDigits(raw, hexStart);
+        // prepend a zero nibble so BigInteger treats the hex literal as unsigned
+        return BigInteger.Parse(
+            "0" + raw.Substring(hexStart),
+            NumberStyles.AllowHexSpecifier,
+            CultureInfo.InvariantCulture);
+    }
+
+    private static void ValidateHexDigits(string raw, int hexStart)
+    {
+        if (hexStart >= raw.Length)
+        {
+            throw new FormatException($"Invalid hexadecimal literal '{raw}'.");
+        }
+
+        for (var i = hexStart; i < raw.Length; i++)
+        {
+            if (!TryHexDigit(raw[i], out _))
+            {
+                throw new FormatException($"Invalid hexadecimal literal '{raw}'.");
+            }
+        }
+    }
+
+    private static bool TryHexDigit(char c, out int value)
+    {
+        switch (c)
+        {
+            case >= '0' and <= '9':
+                value = c - '0';
+                return true;
+            case >= 'a' and <= 'f':
+                value = c - 'a' + 10;
+                return true;
+            case >= 'A' and <= 'F':
+                value = c - 'A' + 10;
+                return true;
+            default:
+                value = 0;
+                return false;
+        }
     }
 
     private static string NormalizeDecimal(string raw)

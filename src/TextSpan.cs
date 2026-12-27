@@ -27,9 +27,21 @@ public readonly struct TextSpan : IEquatable<TextSpan>
     public int End { get; }
 
     /// <summary>
-    /// Number of UTF-16 code units covered by this span.
+    /// Number of UTF-16 code units covered by this span, saturated to <c>0</c> when <see cref="End"/> is before <see cref="Start"/> and to <see cref="int.MaxValue"/> on overflow.
     /// </summary>
-    public int Length => End - Start;
+    public int Length
+    {
+        get
+        {
+            if (End <= Start)
+            {
+                return 0;
+            }
+
+            var diff = (long)End - Start;
+            return diff > int.MaxValue ? int.MaxValue : (int)diff;
+        }
+    }
 
     /// <inheritdoc />
     public bool Equals(TextSpan other) => Start == other.Start && End == other.End;

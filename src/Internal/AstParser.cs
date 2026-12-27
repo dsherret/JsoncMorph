@@ -10,6 +10,7 @@ internal sealed class AstParser
     private readonly bool _allowMissingCommas;
     private readonly bool _allowLooseObjectPropertyNames;
     private readonly int _maxNestingDepth;
+    private int _containerDepth;
     private int _lastTokenEnd;
 
     private AstParser(string text, ParseOptions options)
@@ -86,11 +87,6 @@ internal sealed class AstParser
 
     private AstValue? ParseValue()
     {
-        if (_rangeStartStack.Count > _maxNestingDepth)
-        {
-            throw CreateErrorForCurrentRange(JsoncParseErrorKind.NestingDepthExceeded);
-        }
-
         var token = _scanner.CurrentToken;
         if (!token.HasValue)
         {
@@ -116,6 +112,11 @@ internal sealed class AstParser
 
     private AstObject ParseObject()
     {
+        if (++_containerDepth > _maxNestingDepth)
+        {
+            throw CreateError(JsoncParseErrorKind.NestingDepthExceeded);
+        }
+
         var properties = new List<AstObjectProp>();
         StartRange();
         Scan();
@@ -164,6 +165,7 @@ internal sealed class AstParser
             }
         }
 
+        _containerDepth--;
         return new AstObject(EndRange(), properties);
     }
 
@@ -202,6 +204,11 @@ internal sealed class AstParser
 
     private AstArray ParseArray()
     {
+        if (++_containerDepth > _maxNestingDepth)
+        {
+            throw CreateError(JsoncParseErrorKind.NestingDepthExceeded);
+        }
+
         var elements = new List<AstValue>();
         StartRange();
         Scan();
@@ -243,6 +250,7 @@ internal sealed class AstParser
             }
         }
 
+        _containerDepth--;
         return new AstArray(EndRange(), elements);
     }
 

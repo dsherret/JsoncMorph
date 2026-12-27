@@ -83,7 +83,55 @@ public sealed class ParserTests
             "[\"🧑‍🦰\", [",
             ParseOptions.Strict,
             JsoncParseErrorKind.UnterminatedArray,
-            "Unterminated array on line 1 column 9");
+            "Unterminated array on line 1 column 8");
+
+        AssertParseError(
+            "[\"🤷‍♀️\", [",
+            ParseOptions.Strict,
+            JsoncParseErrorKind.UnterminatedArray,
+            "Unterminated array on line 1 column 8");
+
+        AssertParseError(
+            "[\"中\u200D文\", [",
+            ParseOptions.Strict,
+            JsoncParseErrorKind.UnterminatedArray,
+            "Unterminated array on line 1 column 10");
+
+        AssertParseError(
+            "[\"\u200D😀\", [",
+            ParseOptions.Strict,
+            JsoncParseErrorKind.UnterminatedArray,
+            "Unterminated array on line 1 column 8");
+
+        AssertParseError(
+            "[\"中\", [",
+            ParseOptions.Strict,
+            JsoncParseErrorKind.UnterminatedArray,
+            "Unterminated array on line 1 column 8");
+
+        AssertParseError(
+            "[\"e\u0301\", [",
+            ParseOptions.Strict,
+            JsoncParseErrorKind.UnterminatedArray,
+            "Unterminated array on line 1 column 7");
+
+        AssertParseError(
+            "\uFEFF[\"a\", [",
+            ParseOptions.Strict,
+            JsoncParseErrorKind.UnterminatedArray,
+            "Unterminated array on line 1 column 7");
+
+        AssertParseError(
+            "\uFEFF@",
+            ParseOptions.Strict,
+            JsoncParseErrorKind.UnexpectedToken,
+            "Unexpected token on line 1 column 1");
+
+        AssertParseError(
+            "\uFEFF\r\n\t@",
+            ParseOptions.Strict,
+            JsoncParseErrorKind.UnexpectedToken,
+            "Unexpected token on line 2 column 2");
     }
 
     [Fact]
@@ -167,11 +215,42 @@ public sealed class ParserTests
             deepObject,
             ParseOptions.Default,
             JsoncParseErrorKind.NestingDepthExceeded,
-            "Maximum nesting depth exceeded on line 1 column 1282");
+            "Maximum nesting depth exceeded on line 1 column 2561");
+
+        // exact depth 512 succeeds for both arrays and objects
+        var exactArray = new string('[', 512) + "1" + new string(']', 512);
+        Assert.Equal(exactArray, CstRootNode.Parse(exactArray).ToString());
+
+        var exactObject = string.Concat(Enumerable.Repeat("{\"q\":", 512)) + "1" + new string('}', 512);
+        Assert.Equal(exactObject, CstRootNode.Parse(exactObject).ToString());
 
         var shallowLarge = "{\"q\":[" + string.Concat(Enumerable.Repeat("{\"q\":[{}]}, [\"hello\"], ", 1_000)) + "]}";
         var parsed = CstRootNode.Parse(shallowLarge, ParseOptions.Default);
         Assert.Equal(shallowLarge, parsed.ToString());
+    }
+
+    [Fact]
+    public void ParsesBomAndLooseWordEdgeCases()
+    {
+        var withBom = "\uFEFF{ \"a\": 1 }";
+        Assert.Equal(withBom, CstRootNode.Parse(withBom, ParseOptions.Strict).ToString());
+
+        var looseProps = "{ true_count: 1, true-key: 2, a/*c*/: 3, b//c\n: 4 }";
+        var root = CstRootNode.Parse(looseProps, ParseOptions.Loose);
+        Assert.Equal(looseProps, root.ToString());
+        Assert.Equal(new[] { "true_count", "true-key", "a", "b" }, root.ObjectValue!.Properties.Select(p => p.DecodedName).ToArray());
+
+        AssertParseError("[foo]", ParseOptions.Strict, JsoncParseErrorKind.UnexpectedWord, "Unexpected word on line 1 column 2");
+        AssertParseError("{a}", ParseOptions.Loose, JsoncParseErrorKind.ExpectedColonAfterObjectKey, "Expected colon after the string or word in object property on line 1 column 3");
+    }
+
+    [Fact]
+    public void TextSpanLengthSaturatesAtZeroAndMaxInt()
+    {
+        Assert.Equal(0, new TextSpan(10, 5).Length);
+        Assert.Equal(0, new TextSpan(5, 5).Length);
+        Assert.Equal(5, new TextSpan(5, 10).Length);
+        Assert.Equal(int.MaxValue, new TextSpan(int.MinValue, int.MaxValue).Length);
     }
 
     private static void AssertParseError(
